@@ -1,0 +1,27 @@
+
+# Compilação Qt / CMake / MinGW
+build/
+debug/
+release/
+cmake-build-*/
+
+# Configurações locais do Qt Creator
+.qtcreator/
+*.user
+*.user.*
+
+# Arquivos temporários
+*.tmp
+*.bak
+*.log
+
+# Executáveis e objetos compilados
+*.exe
+*.dll
+*.o
+*.a
+*.lib
+
+# Sistema operacional
+Thumbs.db
+.DS_Store

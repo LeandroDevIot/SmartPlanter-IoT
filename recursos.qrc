@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/">
+        <file>areia.obj</file>
+        <file>vaso.obj</file>
+        <file>fundo_cultivo.png</file>
+    </qresource>
+</RCC>

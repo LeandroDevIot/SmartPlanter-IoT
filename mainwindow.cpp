@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QFont>
 
+
 #include <Qt3DRender/QCamera>
 #include <Qt3DRender/QCameraLens>
 #include <Qt3DRender/QMesh>
@@ -26,11 +27,67 @@
 #include <Qt3DExtras/QTextureMaterial>
 
 
+#include <QQuaternion>
+#include <QTimer>
+
+#include <QChart>
+#include <QChartView>
+#include <QLineSeries>
+#include <QDateTimeAxis>
+#include <QValueAxis>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QPen>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QLabel>
+#include <QFrame>
+#include <QComboBox>
+#include <QPushButton>
+#include <QGroupBox>
+
+
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+
+
     // 1. Configuração MQTT
     m_mqttClient = new MqttClient(this);
+
+    if(!conectarBancoDados()){
+        qWarning() << "Aplicação iniciou sem conexão com o banco.";
+    }
+
+    if(m_bancoDados.isOpen()){
+        m_plantaRepository = new PlantaRepository(m_bancoDados);
+    }
+
+    if(m_plantaRepository != nullptr){
+        bool sucesso = false;
+
+        QList<Planta> plantas =
+            m_plantaRepository->listarTodas(sucesso);
+
+        if (!sucesso) {
+            qDebug() << "Não foi possível carregar as plantas.";
+        } else {
+            qDebug() << "Quantidade de plantas encontradas:"
+                     << plantas.size();
+
+            for (const Planta &planta : plantas) {
+                qDebug() << "Planta:"
+                         << planta.id
+                         << planta.nome
+                         << planta.nomeCientifico;
+            }
+        }
+    }
 
     connect(m_mqttClient,
             &MqttClient::mensagemRecebida,
@@ -56,7 +113,82 @@ MainWindow::MainWindow(QWidget *parent)
 
     setCentralWidget(container);
 
-    m_view->installEventFilter(this);
+
+    //===============================================
+    // Graficos chart
+    //===============================================
+
+
+    m_graficoBomba = new QChart();
+
+    m_graficoBomba->setTitle("IRRIGAÇÃO");
+    m_graficoBomba->legend()->hide();
+
+    m_graficoBomba->setBackgroundBrush(QColor(15, 35, 28));
+
+    m_graficoBomba->setTitleBrush(Qt::white);
+
+    // Título do gráfico
+    m_graficoBomba->setTitleFont(QFont("Arial", 24, QFont::Bold));
+
+    m_serieBomba = new QLineSeries();
+
+    m_serieBomba->setColor(QColor(80, 220, 140));
+
+    m_graficoBomba->addSeries(m_serieBomba);
+
+    //estado da bomba
+    m_eixoEstado = new QValueAxis();
+
+    m_eixoEstado->setRange(0,1);
+    m_eixoEstado->setTickCount(2);
+    m_eixoEstado->setLabelFormat("%d");
+    m_eixoEstado->setLabelsColor(Qt::white);
+
+
+    m_graficoBomba->addAxis(m_eixoEstado, Qt::AlignLeft);
+
+    m_serieBomba->attachAxis(m_eixoEstado);
+
+    // eixo horizontal linha do tempo
+    m_eixoTempo = new QDateTimeAxis();
+    m_eixoData = new QDateTimeAxis();
+
+    m_eixoTempo->setFormat("HH:mm:ss");
+    m_eixoData->setFormat("dd/MM/yy");
+    m_eixoTempo->setLabelsColor(Qt::white);
+
+    m_eixoTempo->setLabelsFont(
+        QFont("Arial", 22, QFont::Bold)
+        );
+
+    m_eixoData->setLabelsFont(
+        QFont("Arial", 22, QFont::Bold)
+        );
+
+    QDateTime agora = QDateTime::currentDateTime();
+
+    m_eixoTempo->setRange(
+        agora.addSecs(-300),
+        agora
+        );
+
+    m_graficoBomba->addAxis(m_eixoTempo, Qt::AlignBottom);
+
+    m_serieBomba->attachAxis(m_eixoTempo);
+
+
+    m_graficoBomba->addAxis(m_eixoData, Qt::AlignBottom);
+
+    m_serieBomba->attachAxis(m_eixoData);
+
+    m_visualizadorGrafico = new QChartView(m_graficoBomba);
+
+    m_visualizadorGrafico->setRenderHint(QPainter::Antialiasing);
+
+    m_visualizadorGrafico->setFixedSize(800,350);
+
+    m_visualizadorGrafico->setStyleSheet("background-color: rgb(15, 35, 28);");
 
 
     // 4. Configuração da câmera
@@ -80,6 +212,48 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 5. Entidade raiz da cena
     auto *rootEntity = new Qt3DCore::QEntity();
+
+
+    QImage imagemGrafico(800, 350, QImage::Format_RGBA8888);
+
+    imagemGrafico.fill(QColor(15, 35, 28));
+
+    QPainter painterGrafico(&imagemGrafico);
+
+    m_visualizadorGrafico->render(&painterGrafico);
+
+    painterGrafico.end();
+
+    QString caminhoGrafico = QCoreApplication::applicationDirPath() +"/grafico_bomba.png";
+
+
+    imagemGrafico.save(caminhoGrafico);
+
+
+
+
+    //================================================================================
+    // painel 3d de irrigação
+    //================================================================================
+
+    auto *graficoEntity = new Qt3DCore::QEntity(rootEntity);
+    auto *graficoMesh = new Qt3DExtras::QPlaneMesh();
+    graficoMesh->setWidth(2.4f);
+    graficoMesh->setHeight(1.05f);
+    m_texturaGraficoBomba = new Qt3DRender::QTextureLoader(graficoEntity);
+    m_texturaGraficoBomba->setSource(QUrl::fromLocalFile(caminhoGrafico));
+    m_texturaGraficoBomba->setMirrored(false);
+    auto *graficoMaterial = new Qt3DExtras::QTextureMaterial();
+    graficoMaterial->setTexture(m_texturaGraficoBomba);
+    auto *graficoTransform = new Qt3DCore::QTransform();
+    graficoTransform->setTranslation(QVector3D(-2.0f, 1.5f, 0.0f));
+    graficoTransform->setRotationX(76.5f);
+
+    graficoEntity->addComponent(graficoMesh);
+    graficoEntity->addComponent(graficoMaterial);
+    graficoEntity->addComponent(graficoTransform);
+
+
 
 
     // =====================================================
@@ -294,7 +468,7 @@ MainWindow::MainWindow(QWidget *parent)
         new Qt3DCore::QTransform();
 
     cartaoTransform->setTranslation(
-        QVector3D(-2.3f, 1.5f, 0.0f)
+        QVector3D(2.3f, 0.5f, 0.0f)
         );
 
     cartaoTransform->setRotationX(76.5f);
@@ -380,7 +554,7 @@ MainWindow::MainWindow(QWidget *parent)
         new Qt3DCore::QTransform();
 
     soloTransform->setTranslation(
-        QVector3D(-2.3f, 0.5f, 0.0f)
+        QVector3D(2.3f, -0.5f, 0.0f)
         );
 
     soloTransform->setRotationX(76.5f);
@@ -473,9 +647,31 @@ MainWindow::MainWindow(QWidget *parent)
         new Qt3DCore::QTransform();
 
     m_modeloTransform->setScale(0.55f);
-    m_modeloTransform->setRotationX(m_rotX);
+
+    m_modeloTransform->setRotation(
+        QQuaternion::fromEulerAngles(12.0f, 0.0f, 0.0f)
+        );
 
     conjuntoEntity->addComponent(m_modeloTransform);
+
+    // Rotação automática do vaso
+    m_timerRotacao = new QTimer(this);
+
+    connect(m_timerRotacao, &QTimer::timeout, this, [this]() {
+
+        m_rotY += 0.15f;
+
+        if (m_rotY >= 360.0f) {
+            m_rotY -= 360.0f;
+        }
+
+        m_modeloTransform->setRotation(
+            QQuaternion::fromEulerAngles(12.0f, m_rotY, 0.0f)
+            );
+
+    });
+
+    m_timerRotacao->start(30);
 
 
     const QString appDir =
@@ -596,8 +792,39 @@ MainWindow::MainWindow(QWidget *parent)
     // =====================================================
 
     m_view->setRootEntity(rootEntity);
+
 }
 
+
+MainWindow::~MainWindow()
+{
+    delete m_plantaRepository;
+}
+
+
+//==============================================================
+// conexao com banco sql lite
+//===============================================================
+
+bool MainWindow::conectarBancoDados()
+{
+    m_bancoDados = QSqlDatabase::addDatabase(
+        "QSQLITE", "conexao_smartplanter");
+
+    m_bancoDados.setDatabaseName(
+        "C:/Users/leand/smartplanter.db");
+
+    if (!m_bancoDados.open()) {
+        qDebug() << "Erro ao conectar ao SQLite:"
+                 << m_bancoDados.lastError().text();
+
+        return false;
+    }
+
+    qDebug() << "Banco SQLite conectado com sucesso!";
+
+    return true;
+}
 
 // =========================================================
 // EVENTOS DO MOUSE - ROTAÇÃO DO VASO
@@ -605,54 +832,9 @@ MainWindow::MainWindow(QWidget *parent)
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_view) {
-
-        if (event->type() == QEvent::MouseButtonPress) {
-
-            auto *mouseEvent =
-                static_cast<QMouseEvent *>(event);
-
-            m_ultimaPos = mouseEvent->pos();
-            m_arrastando = true;
-
-            return true;
-        }
-
-
-        if (event->type() == QEvent::MouseMove && m_arrastando) {
-
-            auto *mouseEvent =
-                static_cast<QMouseEvent *>(event);
-
-            QPoint delta =
-                mouseEvent->pos() - m_ultimaPos;
-
-            if (delta.manhattanLength() < 10) {
-                return false;
-            }
-
-            m_rotY += delta.x() * 0.6f;
-            m_rotX += delta.y() * 0.6f;
-
-            m_modeloTransform->setRotationX(m_rotX);
-            m_modeloTransform->setRotationY(m_rotY);
-
-            m_ultimaPos = mouseEvent->pos();
-
-            return true;
-        }
-
-
-        if (event->type() == QEvent::MouseButtonRelease) {
-
-            m_arrastando = false;
-
-            return true;
-        }
-    }
-
     return QMainWindow::eventFilter(watched, event);
 }
+
 void MainWindow::atualizarDados(
     const QString &topico,
     const QString &mensagem)
@@ -683,8 +865,111 @@ void MainWindow::atualizarDados(
             mensagem,
             "%"
             );
+    } else if (topico == "smartplanter/estado_bomba") {
+
+        if (mensagem == "LIGADA") {
+            m_bombaLigada = true;
+
+        } else if (mensagem == "DESLIGADA") {
+            m_bombaLigada = false;
+
+        } else {
+            return;
+        }
+
+        atualizarGraficoBomba();
+
+        qDebug() << "Estado da bomba:"
+                 << (m_bombaLigada ? "LIGADA" : "DESLIGADA");
     }
 }
+
+//====================================================================================================================================
+//grafico bom
+//====================================================================================================================================
+
+void MainWindow::atualizarGraficoBomba()
+{
+    qint64 agora = QDateTime::currentMSecsSinceEpoch();
+
+    qreal estadoAtual = m_bombaLigada ? 1.0 : 0.0;
+
+    if (!m_estadoGraficoInicializado) {
+
+        m_serieBomba->append(agora, estadoAtual);
+
+        m_estadoGraficoInicializado = true;
+
+    } else {
+
+        qreal estadoAnterior = m_serieBomba->at(
+                                                   m_serieBomba->count() - 1
+                                                   ).y();
+
+        m_serieBomba->append(m_ultimoTempoGrafico, estadoAnterior);
+
+        m_serieBomba->append(agora, estadoAtual);
+    }
+
+        m_ultimoTempoGrafico = agora;
+
+    qDebug() << "Quantidade de pontos:"
+             << m_serieBomba->count();
+
+    qDebug() << "Estado atual:"
+             << estadoAtual;
+
+        QDateTime fim = QDateTime::fromMSecsSinceEpoch(agora);
+
+        m_eixoTempo->setRange(
+            fim.addSecs(-300),
+            fim
+            );
+        // Gera uma nova imagem do gráfico
+        QImage imagemGrafico(
+            800,
+            350,
+            QImage::Format_RGBA8888
+            );
+
+        imagemGrafico.fill(QColor(15, 35, 28));
+
+        m_visualizadorGrafico->resize(800, 350);
+        m_visualizadorGrafico->ensurePolished();
+
+        QPainter painterGrafico(&imagemGrafico);
+
+        m_graficoBomba->resize(800, 350);
+
+        m_visualizadorGrafico->scene()->render(
+            &painterGrafico,
+            QRectF(0, 0, 800, 350),
+            m_visualizadorGrafico->scene()->sceneRect()
+            );
+
+        painterGrafico.end();
+
+        // Salva com nome exclusivo para evitar cache
+        QString caminhoGrafico =
+            QCoreApplication::applicationDirPath()
+            + QString("/grafico_bomba_%1.png")
+                  .arg(++m_contadorImagens);
+
+        if (!imagemGrafico.save(caminhoGrafico)) {
+            qWarning() << "Erro ao salvar imagem do gráfico";
+            return;
+        }
+
+        qDebug() << "Imagem do gráfico salva em:" << caminhoGrafico;
+        qDebug() << "Dimensões:" << imagemGrafico.size();
+        qDebug() << "Tamanho do widget:" << m_visualizadorGrafico->size();
+
+        // Atualiza a textura no cenário 3D
+        m_texturaGraficoBomba->setSource(
+            QUrl::fromLocalFile(caminhoGrafico)
+            );
+}
+
 
 
 void MainWindow::atualizarCard(

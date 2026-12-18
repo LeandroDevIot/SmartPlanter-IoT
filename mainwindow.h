@@ -13,6 +13,19 @@
 
 #include <mqttclient.h>
 
+#include <QTimer>
+#include <QQuaternion>
+
+
+#include <QChart>
+#include <QChartView>
+#include <QLineSeries>
+#include <QDateTimeAxis>
+#include <QValueAxis>
+#include <QSqlDatabase>
+#include "plantarepository.h"
+
+
 namespace Qt3DRender {
 class QTextureLoader;
 }
@@ -23,7 +36,7 @@ class MainWindow : public QMainWindow
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
-    ~MainWindow() override = default;
+    ~MainWindow() override;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -33,10 +46,31 @@ private slots:
                         const QString &mensagem);
 
 private:
+    QSqlDatabase m_bancoDados;
+    bool conectarBancoDados();
+    PlantaRepository *m_plantaRepository = nullptr;
     void atualizarCard(Qt3DRender::QTextureLoader *textura,
                        const QString &titulo,
                        const QString &valor,
                        const QString &unidade);
+
+    QChart *m_graficoBomba = nullptr;
+    QLineSeries *m_serieBomba = nullptr;
+    QDateTimeAxis *m_eixoTempo = nullptr;
+    QDateTimeAxis *m_eixoData = nullptr;
+    QValueAxis *m_eixoEstado = nullptr;
+
+    QChartView *m_visualizadorGrafico = nullptr;
+
+    Qt3DRender::QTextureLoader *m_texturaGraficoBomba = nullptr;
+
+    bool m_bombaLigada = false;
+    bool m_estadoGraficoInicializado = false;
+    qint64 m_ultimoTempoGrafico = 0;
+
+
+    QTimer *m_timerRotacao;
+    float m_rotY = 0.0f;
 
     MqttClient *m_mqttClient = nullptr;
 
@@ -50,11 +84,9 @@ private:
 
     int m_contadorImagens = 0;
 
-    QPoint m_ultimaPos;
-    bool m_arrastando = false;
+    void atualizarGraficoBomba();
 
-    float m_rotX = 15.0f;
-    float m_rotY = 0.0f;
+
 };
 
 #endif // MAINWINDOW_H

@@ -1,15 +1,17 @@
-QT += widgets 3dcore 3drender 3dinput 3dextras mqtt
+QT += widgets 3dcore 3drender 3dinput 3dextras mqtt charts sql
 
 CONFIG += c++17
 
 SOURCES += \
     main.cpp \
     mainwindow.cpp \
-    mqttclient.cpp
+    mqttclient.cpp \
+    plantarepository.cpp
 
 HEADERS += \
     mainwindow.h \
-    mqttclient.h
+    mqttclient.h \
+    plantarepository.h
 
 FORMS += \
     mainwindow.ui

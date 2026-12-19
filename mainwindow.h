@@ -25,9 +25,18 @@
 #include <QSqlDatabase>
 #include "plantarepository.h"
 
+#include <QComboBox>
+#include <QGroupBox>
+#include <QLabel>
+#include <QResizeEvent>
+
 
 namespace Qt3DRender {
 class QTextureLoader;
+class QResizeEvent;
+class QComboBox;
+class QGroupBox;
+class QLabel;
 }
 
 class MainWindow : public QMainWindow
@@ -40,12 +49,24 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void atualizarDados(const QString &topico,
                         const QString &mensagem);
+    void iniciarNovoCultivo();
 
 private:
+    // Widgets sobrepostos à cena 3D
+    QWidget *m_container3D = nullptr;
+    QGroupBox *m_painelPlantio = nullptr;
+    QComboBox *m_seletorPlanta = nullptr;
+    QLabel *m_labelDataPlantio = nullptr;
+    QLabel *m_labelDiasCultivo = nullptr;
+    QLabel *m_labelFaseCultivo = nullptr;
+    QLabel *m_labelStatusCultivo = nullptr;
+
+
     QSqlDatabase m_bancoDados;
     bool conectarBancoDados();
     PlantaRepository *m_plantaRepository = nullptr;
@@ -62,6 +83,7 @@ private:
 
     QChartView *m_visualizadorGrafico = nullptr;
 
+    Qt3DRender::QTextureLoader *m_texturaPainelPlantio = nullptr;
     Qt3DRender::QTextureLoader *m_texturaGraficoBomba = nullptr;
 
     bool m_bombaLigada = false;
@@ -85,8 +107,19 @@ private:
     int m_contadorImagens = 0;
 
     void atualizarGraficoBomba();
+    void atualizarPainelPlantio();
 
+    QString m_dataPlantio = "Nao iniciado";
+    int m_diasCultivo = 0;
+    QString m_faseCultivo = "Nao iniciada";
+    QString m_statusCultivo = "Aguardando plantio";
+    void plantaSelecionada(int indice);
 
+    Qt3DCore::QEntity *m_seletorPlantaEntity = nullptr;
+    Qt3DRender::QTextureLoader *m_texturaSeletorPlanta = nullptr;
+
+    int m_plantaSelecionadaId = -1;
+    QString m_nomePlantaSelecionada;
 };
 
 #endif // MAINWINDOW_H

@@ -13,6 +13,7 @@ public:
     explicit MqttClient(QObject *parent = nullptr);
 
     void conectar();
+    bool publicar(const QString &topico, const QString &mensagem);
 
 signals:
     void mensagemRecebida(QString topico, QString mensagem);

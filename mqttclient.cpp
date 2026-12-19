@@ -49,3 +49,30 @@ void MqttClient::receberMensagem(
     emit mensagemRecebida(topicoTexto, mensagemTexto);
 }
 
+bool MqttClient::publicar(
+    const QString &topico,
+    const QString &mensagem)
+{
+    if (m_cliente->state() != QMqttClient::Connected) {
+        qDebug() << "MQTT desconectado. Publicação cancelada.";
+        return false;
+    }
+
+    QMqttTopicName nomeTopico(topico);
+
+    qint32 id = m_cliente->publish(
+        nomeTopico,
+        mensagem.toUtf8()
+        );
+
+    if (id == -1) {
+        qDebug() << "Falha ao publicar mensagem MQTT.";
+        return false;
+    }
+
+    qDebug() << "Mensagem publicada:";
+    qDebug() << "Tópico:" << topico;
+    qDebug() << "Mensagem:" << mensagem;
+
+    return true;
+}

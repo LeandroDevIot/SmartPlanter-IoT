@@ -50,6 +50,18 @@
 #include <QPushButton>
 #include <QGroupBox>
 
+#include <QDate>
+#include <Qt3DRender/QObjectPicker>
+#include <Qt3DRender/QPickEvent>
+
+#include <QInputDialog>
+
+#include <QLineEdit>
+#include <QMessageBox>
+
+#include <QJsonObject>
+#include <QJsonDocument>
+
 
 
 MainWindow::MainWindow(QWidget *parent)
@@ -59,6 +71,17 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 1. Configuração MQTT
     m_mqttClient = new MqttClient(this);
+
+    m_seletorPlanta = new QComboBox(this);
+
+    m_seletorPlanta->addItem("Selecione uma semente");
+
+    connect(
+        m_seletorPlanta,
+        QOverload<int>::of(&QComboBox::currentIndexChanged),
+        this,
+        &MainWindow::plantaSelecionada
+        );
 
     if(!conectarBancoDados()){
         qWarning() << "Aplicação iniciou sem conexão com o banco.";
@@ -85,8 +108,41 @@ MainWindow::MainWindow(QWidget *parent)
                          << planta.id
                          << planta.nome
                          << planta.nomeCientifico;
+                m_seletorPlanta->addItem(planta.nome, planta.id);
             }
         }
+    }
+
+    if (m_plantaRepository != nullptr) {
+
+        Cultivo cultivo;
+        bool sucesso = false;
+
+        bool encontrado =
+            m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
+
+
+
+
+
+        if (!sucesso) {
+
+            qWarning() << "Erro ao consultar cultivo ativo.";
+
+        } else if (!encontrado) {
+
+            qDebug() << "Nenhum cultivo ativo encontrado.";
+
+        } else {
+
+            qDebug() << "Cultivo ativo encontrado:";
+            qDebug() << "ID:" << cultivo.id;
+            qDebug() << "Planta:" << cultivo.plantaNome;
+            qDebug() << "Data:" << cultivo.dataInicio;
+            qDebug() << "Fase:" << cultivo.faseAtual;
+            qDebug() << "Status:" << cultivo.status;
+        }
+
     }
 
     connect(m_mqttClient,
@@ -108,11 +164,25 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // 3. Incorpora a janela 3D no QMainWindow
-    QWidget *container =
-        QWidget::createWindowContainer(m_view, this);
+    m_container3D = QWidget::createWindowContainer(m_view, this);
+    setCentralWidget(m_container3D);
 
-    setCentralWidget(container);
 
+    m_painelPlantio = new QGroupBox(this);
+    m_painelPlantio->setTitle("CONTROLE DO CULTIVO");
+    m_painelPlantio->setVisible(false);
+
+    auto *layoutPlantio = new QVBoxLayout(m_painelPlantio);
+
+    m_labelDataPlantio = new QLabel("Data do plantio: Não iniciado", m_painelPlantio);
+    m_labelDiasCultivo = new QLabel("Dias de cultivo: 0", m_painelPlantio);
+    m_labelFaseCultivo = new QLabel("Fase: Não iniciada", m_painelPlantio);
+    m_labelStatusCultivo = new QLabel("Status: Aguardando plantio", m_painelPlantio);
+
+    layoutPlantio->addWidget(m_labelDataPlantio);
+    layoutPlantio->addWidget(m_labelDiasCultivo);
+    layoutPlantio->addWidget(m_labelFaseCultivo);
+    layoutPlantio->addWidget(m_labelStatusCultivo);
 
     //===============================================
     // Graficos chart
@@ -214,6 +284,46 @@ MainWindow::MainWindow(QWidget *parent)
     auto *rootEntity = new Qt3DCore::QEntity();
 
 
+
+    // =====================================================
+    // PAINEL VISUAL DE CONTROLE DO CULTIVO
+    // =====================================================
+
+    QImage imagemPainelPlantio(700, 500, QImage::Format_RGBA8888);
+
+    imagemPainelPlantio.fill(QColor(15, 35, 28, 255));
+
+    QPainter painterPlantio(&imagemPainelPlantio);
+
+    painterPlantio.setRenderHint(QPainter::Antialiasing);
+
+    painterPlantio.setPen(QColor(255, 255, 255, 100));
+    painterPlantio.setBrush(QColor(15, 35, 28, 255));
+
+    painterPlantio.drawRoundedRect(5, 5, 690, 490, 25, 25);
+
+    painterPlantio.setPen(Qt::white);
+    painterPlantio.setFont(QFont("Arial", 30, QFont::Bold));
+
+    painterPlantio.drawText(30, 65, "CONTROLE DO CULTIVO");
+
+    painterPlantio.setFont(QFont("Arial", 23));
+
+    painterPlantio.drawText(30, 155, "Data do plantio: Nao iniciado");
+    painterPlantio.drawText(30, 235, "Dias de cultivo: 0");
+    painterPlantio.drawText(30, 315, "Fase: Nao iniciada");
+    painterPlantio.drawText(30, 395, "Status: Aguardando plantio");
+
+    painterPlantio.end();
+
+    QString caminhoPainelPlantio =
+        QCoreApplication::applicationDirPath() + "/painel_plantio.png";
+
+    imagemPainelPlantio.save(caminhoPainelPlantio);
+
+
+
+
     QImage imagemGrafico(800, 350, QImage::Format_RGBA8888);
 
     imagemGrafico.fill(QColor(15, 35, 28));
@@ -237,6 +347,9 @@ MainWindow::MainWindow(QWidget *parent)
     //================================================================================
 
     auto *graficoEntity = new Qt3DCore::QEntity(rootEntity);
+
+
+
     auto *graficoMesh = new Qt3DExtras::QPlaneMesh();
     graficoMesh->setWidth(2.4f);
     graficoMesh->setHeight(1.05f);
@@ -254,6 +367,43 @@ MainWindow::MainWindow(QWidget *parent)
     graficoEntity->addComponent(graficoTransform);
 
 
+    // =====================================================
+    // PAINEL 3D DE CONTROLE DO CULTIVO
+    // =====================================================
+
+    auto *painelPlantioEntity = new Qt3DCore::QEntity(rootEntity);
+
+    auto *painelPlantioMesh = new Qt3DExtras::QPlaneMesh();
+    painelPlantioMesh->setWidth(2.4f);
+    painelPlantioMesh->setHeight(1.7f);
+
+    m_texturaPainelPlantio =
+        new Qt3DRender::QTextureLoader(painelPlantioEntity);
+
+    m_texturaPainelPlantio->setSource(
+        QUrl::fromLocalFile(caminhoPainelPlantio)
+        );
+
+    m_texturaPainelPlantio->setMirrored(false);
+
+    auto *painelPlantioMaterial =
+        new Qt3DExtras::QTextureMaterial();
+
+    painelPlantioMaterial->setTexture(m_texturaPainelPlantio);
+
+    auto *painelPlantioTransform =
+        new Qt3DCore::QTransform();
+
+    // Posição provisória à esquerda do vaso
+    painelPlantioTransform->setTranslation(
+        QVector3D(-2.0f, -1.0f, 0.0f)
+        );
+
+    painelPlantioTransform->setRotationX(76.5f);
+
+    painelPlantioEntity->addComponent(painelPlantioMesh);
+    painelPlantioEntity->addComponent(painelPlantioMaterial);
+    painelPlantioEntity->addComponent(painelPlantioTransform);
 
 
     // =====================================================
@@ -788,13 +938,176 @@ MainWindow::MainWindow(QWidget *parent)
 
 
     // =====================================================
-    // 18. FINALIZA A CENA
+    // 18. SELETOR DE SEMENTES
     // =====================================================
 
+    m_seletorPlantaEntity =
+        new Qt3DCore::QEntity(rootEntity);
+
+    auto *seletorTransform =
+        new Qt3DCore::QTransform();
+
+    seletorTransform->setScale(1.0f);
+    seletorTransform->setTranslation(
+        QVector3D(0.0f, -2.2f, 0.0f)
+        );
+    seletorTransform->setRotationX(76.5f);
+
+    m_seletorPlantaEntity->addComponent(seletorTransform);
+
+
+    auto *seletorMesh =
+        new Qt3DExtras::QPlaneMesh();
+
+    seletorMesh->setWidth(3.0f);
+    seletorMesh->setHeight(0.65f);
+
+    m_seletorPlantaEntity->addComponent(seletorMesh);
+
+    auto *pickerSeletor =
+        new Qt3DRender::QObjectPicker(m_seletorPlantaEntity);
+
+    pickerSeletor->setHoverEnabled(true);
+
+    m_seletorPlantaEntity->addComponent(pickerSeletor);
+
+    connect(
+        pickerSeletor,
+        &Qt3DRender::QObjectPicker::clicked,
+        this,
+        [this](Qt3DRender::QPickEvent *evento)
+        {
+            Q_UNUSED(evento);
+
+            if (m_seletorPlanta->count() <= 1) {
+                qWarning() << "Nenhuma semente cadastrada.";
+                return;
+            }
+
+            QStringList sementes;
+
+            for (int i = 1; i < m_seletorPlanta->count(); i++) {
+                sementes.append(m_seletorPlanta->itemText(i));
+            }
+
+            bool confirmado = false;
+
+            QString sementeSelecionada = QInputDialog::getItem(
+                this,
+                "Selecionar semente",
+                "Escolha a planta para o cultivo:",
+                sementes,
+                0,
+                false,
+                &confirmado
+                );
+
+            if (!confirmado || sementeSelecionada.isEmpty()) {
+                return;
+            }
+
+            int indice = m_seletorPlanta->findText(sementeSelecionada);
+
+            if (indice >= 0) {
+
+                m_seletorPlanta->setCurrentIndex(indice);
+
+                QMessageBox::StandardButton resposta =
+                    QMessageBox::question(
+                        this,
+                        "Iniciar cultivo",
+                        "Deseja iniciar o cultivo de " + sementeSelecionada + "?",
+                        QMessageBox::Yes | QMessageBox::No
+                        );
+
+                if (resposta == QMessageBox::Yes) {
+                    iniciarNovoCultivo();
+                }
+            }
+        }
+        );
+
+
+    QImage imagemSeletor(
+        900,
+        200,
+        QImage::Format_RGBA8888
+        );
+
+    imagemSeletor.fill(QColor(15, 35, 28, 255));
+
+    QPainter painterSeletor(&imagemSeletor);
+
+    painterSeletor.setRenderHint(QPainter::Antialiasing);
+
+    painterSeletor.setPen(QColor(255, 255, 255, 180));
+    painterSeletor.setBrush(QColor(15, 35, 28, 255));
+
+    painterSeletor.drawRoundedRect(
+        5, 5, 890, 190, 20, 20
+        );
+
+    painterSeletor.setPen(Qt::white);
+
+    painterSeletor.setFont(
+        QFont("Arial", 32, QFont::Bold)
+        );
+
+    painterSeletor.drawText(
+        imagemSeletor.rect(),
+        Qt::AlignCenter,
+        "SELECIONE UMA SEMENTE"
+        );
+
+
+
+    painterSeletor.end();
+
+    imagemSeletor = imagemSeletor.mirrored(false, true);
+
+    QString caminhoSeletor =
+        QCoreApplication::applicationDirPath()
+        + "/seletor_planta.png";
+
+    if (!imagemSeletor.save(caminhoSeletor)) {
+        qWarning() << "Erro ao salvar imagem do seletor.";
+    }
+
+    m_texturaSeletorPlanta =
+        new Qt3DRender::QTextureLoader(m_seletorPlantaEntity);
+
+    m_texturaSeletorPlanta->setSource(
+        QUrl::fromLocalFile(caminhoSeletor)
+        );
+
+    auto *materialSeletor =
+        new Qt3DExtras::QTextureMaterial();
+
+    materialSeletor->setTexture(m_texturaSeletorPlanta);
+
+    m_seletorPlantaEntity->addComponent(materialSeletor);
+
+    // =====================================================
+    // 18. FINALIZA A CENA
+    // =====================================================
     m_view->setRootEntity(rootEntity);
 
+    atualizarPainelPlantio();
 }
 
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+
+    if (m_painelPlantio) {
+        m_painelPlantio->setGeometry(
+            20,
+            400,
+            280,
+            180
+            );
+    }
+}
 
 MainWindow::~MainWindow()
 {
@@ -822,6 +1135,9 @@ bool MainWindow::conectarBancoDados()
     }
 
     qDebug() << "Banco SQLite conectado com sucesso!";
+
+    qDebug() << "Arquivo SQLite:"
+             << m_bancoDados.databaseName();
 
     return true;
 }
@@ -972,6 +1288,152 @@ void MainWindow::atualizarGraficoBomba()
 
 
 
+void MainWindow::atualizarPainelPlantio(){
+
+    QString dataPlantio = "Nao iniciado";
+    QString diasCultivo = "0";
+    QString faseCultivo = "Nao iniciada";
+    QString statusCultivo = "Aguardando plantio";
+
+    if (m_plantaRepository != nullptr) {
+
+        Cultivo cultivo;
+        bool sucesso = false;
+
+        bool encontrado =
+            m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
+
+
+
+        bool sucessoHistorico = false;
+        if(sucesso && encontrado){
+            QList<HistoricoFase> historico = m_plantaRepository->listarHistoricoFases(cultivo.id, sucessoHistorico);
+
+        if (sucessoHistorico) {
+
+            qDebug() << "Histórico do cultivo:";
+
+            for (const HistoricoFase &fase : historico) {
+
+                qDebug() << "Fase:" << fase.nomeFase;
+                qDebug() << "Data início:" << fase.dataInicio;
+                qDebug() << "Data fim:" << fase.dataFim;
+                qDebug() << "Observação:" << fase.observacao;
+            }
+
+        } else {
+
+            qDebug() << "Não foi possível carregar o histórico.";
+        }
+        }
+
+
+        if (sucesso && encontrado) {
+
+            qDebug() << "ID da fase atual:" << cultivo.faseAtualId;
+
+            ParametrosFase parametros;
+            bool consultaSucesso = false;
+
+            bool parametrosEncontrados =
+                m_plantaRepository->obterParametrosFase(
+                    cultivo.faseAtualId,
+                    parametros,
+                    consultaSucesso
+                    );
+
+            if (parametrosEncontrados) {
+
+                qDebug() << "Parâmetros encontrados:";
+                qDebug() << "Temperatura ideal:"
+                         << parametros.temperaturaIdeal;
+
+                qDebug() << "Umidade do ar ideal:"
+                         << parametros.umidadeArIdeal;
+
+                qDebug() << "Umidade do solo ideal:"
+                         << parametros.umidadeSoloIdeal;
+
+            } else if (consultaSucesso) {
+
+                qDebug() << "Consulta realizada, mas os parâmetros ainda não estão preenchidos.";
+
+            } else {
+
+                qDebug() << "Erro ao consultar parâmetros da fase.";
+            }
+        }
+
+        if (!sucesso) {
+
+            statusCultivo = "Erro ao consultar banco";
+
+        } else if (encontrado) {
+
+            dataPlantio = cultivo.dataInicio;
+
+            QDate dataInicio =
+                QDate::fromString(cultivo.dataInicio, "yyyy-MM-dd");
+
+            if (dataInicio.isValid()) {
+
+                int dias = dataInicio.daysTo(QDate::currentDate());
+
+                diasCultivo = QString::number(dias);
+
+            } else {
+
+                diasCultivo = "Data invalida";
+            }
+
+            faseCultivo = cultivo.faseAtual.isEmpty()
+                              ? "Nao definida"
+                              : cultivo.faseAtual;
+
+            statusCultivo = cultivo.status;
+        }
+    }
+
+    QImage image(700, 500, QImage::Format_RGBA8888);
+    image.fill(QColor(15, 35, 28, 255));
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    painter.setPen(QColor(255, 255, 255, 100));
+    painter.setBrush(QColor(15, 35, 28, 255));
+    painter.drawRoundedRect(5, 5, 690, 490, 25, 25);
+
+    painter.setPen(Qt::white);
+
+    painter.setFont(QFont("Arial", 30, QFont::Bold));
+    painter.drawText(30, 65, "CONTROLE DO CULTIVO");
+
+    painter.setFont(QFont("Arial", 23));
+    painter.drawText(30, 155, "Data do plantio: " + dataPlantio);
+    painter.drawText(30, 235, "Dias de cultivo: " + diasCultivo);
+    painter.drawText(30, 315, "Fase: " + faseCultivo);
+    painter.drawText(30, 395, "Status: " + statusCultivo);
+
+    painter.end();
+
+    QString caminho = QCoreApplication::applicationDirPath()
+                      + QString("/painel_plantio_%1.png").arg(++m_contadorImagens);
+
+    if (!image.save(caminho)) {
+        qWarning() << "Erro ao salvar painel de cultivo.";
+        return;
+    }
+
+    if (m_texturaPainelPlantio) {
+        m_texturaPainelPlantio->setSource(
+            QUrl::fromLocalFile(caminho)
+            );
+    }
+
+}
+
+
 void MainWindow::atualizarCard(
     Qt3DRender::QTextureLoader *textura,
     const QString &titulo,
@@ -1030,4 +1492,113 @@ void MainWindow::atualizarCard(
 
     qDebug() << "Indicador atualizado:" << titulo
              << valor + unidade;
+}
+
+void MainWindow::plantaSelecionada(int indice)
+{
+    if (indice <= 0) {
+        qDebug() << "Nenhuma semente selecionada.";
+        return;
+    }
+
+    int plantaId = m_seletorPlanta->itemData(indice).toInt();
+
+    QString nomePlanta = m_seletorPlanta->itemText(indice);
+
+    m_plantaSelecionadaId = plantaId;
+    m_nomePlantaSelecionada = nomePlanta;
+
+    qDebug() << "Semente selecionada:";
+    qDebug() << "ID:" << plantaId;
+    qDebug() << "Nome:" << nomePlanta;
+}
+
+
+
+void MainWindow::iniciarNovoCultivo()
+{
+    if (m_plantaSelecionadaId <= 0) {
+        qWarning() << "Selecione uma semente antes de iniciar o cultivo.";
+        return;
+    }
+
+    if (m_plantaRepository == nullptr) {
+        qWarning() << "Repositório de plantas indisponível.";
+        return;
+    }
+
+    bool confirmado = false;
+
+    QString identificacaoVaso = QInputDialog::getText(
+        this,
+        "Iniciar cultivo",
+        "Identificação do vaso:",
+        QLineEdit::Normal,
+        "Vaso 01",
+        &confirmado
+        );
+
+    if (!confirmado || identificacaoVaso.trimmed().isEmpty()) {
+        return;
+    }
+
+    QString dataInicio = QDate::currentDate().toString("yyyy-MM-dd");
+
+    bool sucesso = m_plantaRepository->iniciarCultivo(
+        m_plantaSelecionadaId,
+        identificacaoVaso.trimmed(),
+        dataInicio
+        );
+
+    if (!sucesso) {
+        QMessageBox::warning(
+            this,
+            "Erro",
+            "Não foi possível iniciar o cultivo."
+            );
+        return;
+    }
+
+    Cultivo cultivo;
+    bool consultaSucesso = false;
+
+    bool cultivoEncontrado =
+        m_plantaRepository->obterCultivoAtivo(
+            cultivo,
+            consultaSucesso
+            );
+
+    if (consultaSucesso && cultivoEncontrado) {
+
+        QJsonObject mensagem;
+
+        mensagem["cultivo_id"] = cultivo.id;
+        mensagem["fase_id"] = cultivo.faseAtualId;
+
+        QJsonDocument documento(mensagem);
+
+        QString mensagemJson =
+            QString::fromUtf8(
+                documento.toJson(QJsonDocument::Compact)
+                );
+
+        bool publicado = m_mqttClient->publicar(
+            "smartplanter/cultivo/fase",
+            mensagemJson
+            );
+
+        if (publicado) {
+            qDebug() << "Fase inicial enviada ao ESP32:"
+                     << mensagemJson;
+        }
+    }
+
+    atualizarPainelPlantio();
+
+    QMessageBox::information(
+        this,
+        "Cultivo iniciado",
+        "O cultivo de " + m_nomePlantaSelecionada +
+            " foi iniciado com sucesso!"
+        );
 }

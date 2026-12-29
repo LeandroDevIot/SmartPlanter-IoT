@@ -1,8 +1,6 @@
-
 #include "mainwindow.h"
 
 #include <QWidget>
-#include <QMouseEvent>
 #include <QCoreApplication>
 #include <QFile>
 #include <QDebug>
@@ -12,7 +10,17 @@
 #include <QImage>
 #include <QPainter>
 #include <QFont>
-
+#include <QMargins>
+#include <QQuaternion>
+#include <QDateTime>
+#include <QDate>
+#include <QPen>
+#include <QSqlError>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QJsonObject>
+#include <QJsonDocument>
 
 #include <Qt3DRender/QCamera>
 #include <Qt3DRender/QCameraLens>
@@ -20,1500 +28,820 @@
 #include <Qt3DRender/QRenderSettings>
 #include <Qt3DRender/QDirectionalLight>
 #include <Qt3DRender/QTexture>
+#include <Qt3DRender/QObjectPicker>
+#include <Qt3DRender/QPickEvent>
 
 #include <Qt3DExtras/QForwardRenderer>
 #include <Qt3DExtras/QPhongMaterial>
 #include <Qt3DExtras/QPlaneMesh>
 #include <Qt3DExtras/QTextureMaterial>
+#include <Qt3DLogic/QFrameAction>
 
-
-#include <QQuaternion>
-#include <QTimer>
-
-#include <QChart>
-#include <QChartView>
-#include <QLineSeries>
-#include <QDateTimeAxis>
-#include <QValueAxis>
-#include <QDateTime>
-#include <QElapsedTimer>
-#include <QPen>
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
-
-#include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QLabel>
-#include <QFrame>
-#include <QComboBox>
-#include <QPushButton>
-#include <QGroupBox>
-
-#include <QDate>
-#include <Qt3DRender/QObjectPicker>
-#include <Qt3DRender/QPickEvent>
-
-#include <QInputDialog>
-
-#include <QLineEdit>
-#include <QMessageBox>
-
-#include <QJsonObject>
-#include <QJsonDocument>
-
-
+namespace {
+constexpr float INCLINACAO_PAINEIS_X = 76.5f;
+constexpr int JANELA_GRAFICO_SEGUNDOS = 300;
+constexpr int LIMITE_SOLO_SECO = 630;
+constexpr int LIMITE_SOLO_UMIDO = 680;
+}
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+    if (!m_dirTexturas.isValid()) {
+        qWarning() << "Falha ao criar diretório temporário para texturas.";
+    }
 
+    // 1. Banco de dados
+    if (!conectarBancoDados()) {
+        qWarning() << "Aplicação iniciou sem conexão com o banco.";
+    } else {
+        m_plantaRepository = new PlantaRepository(m_bancoDados);
+        carregarPlantas();
+    }
 
-    // 1. Configuração MQTT
+    // 2. Configuração MQTT (com reconexão automática e sincronização)
     m_mqttClient = new MqttClient(this);
 
-    m_seletorPlanta = new QComboBox(this);
+    connect(m_mqttClient, &MqttClient::mensagemRecebida,
+            this, &MainWindow::atualizarDados);
 
-    m_seletorPlanta->addItem("Selecione uma semente");
+    connect(m_mqttClient, &MqttClient::conectado,
+            this, &MainWindow::sincronizarCultivoAtivoComEsp32);
 
-    connect(
-        m_seletorPlanta,
-        QOverload<int>::of(&QComboBox::currentIndexChanged),
-        this,
-        &MainWindow::plantaSelecionada
-        );
-
-    if(!conectarBancoDados()){
-        qWarning() << "Aplicação iniciou sem conexão com o banco.";
-    }
-
-    if(m_bancoDados.isOpen()){
-        m_plantaRepository = new PlantaRepository(m_bancoDados);
-    }
-
-    if(m_plantaRepository != nullptr){
-        bool sucesso = false;
-
-        QList<Planta> plantas =
-            m_plantaRepository->listarTodas(sucesso);
-
-        if (!sucesso) {
-            qDebug() << "Não foi possível carregar as plantas.";
-        } else {
-            qDebug() << "Quantidade de plantas encontradas:"
-                     << plantas.size();
-
-            for (const Planta &planta : plantas) {
-                qDebug() << "Planta:"
-                         << planta.id
-                         << planta.nome
-                         << planta.nomeCientifico;
-                m_seletorPlanta->addItem(planta.nome, planta.id);
-            }
-        }
-    }
-
-    if (m_plantaRepository != nullptr) {
-
-        Cultivo cultivo;
-        bool sucesso = false;
-
-        bool encontrado =
-            m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
-
-
-
-
-
-        if (!sucesso) {
-
-            qWarning() << "Erro ao consultar cultivo ativo.";
-
-        } else if (!encontrado) {
-
-            qDebug() << "Nenhum cultivo ativo encontrado.";
-
-        } else {
-
-            qDebug() << "Cultivo ativo encontrado:";
-            qDebug() << "ID:" << cultivo.id;
-            qDebug() << "Planta:" << cultivo.plantaNome;
-            qDebug() << "Data:" << cultivo.dataInicio;
-            qDebug() << "Fase:" << cultivo.faseAtual;
-            qDebug() << "Status:" << cultivo.status;
-        }
-
-    }
-
-    connect(m_mqttClient,
-            &MqttClient::mensagemRecebida,
-            this,
-            &MainWindow::atualizarDados);
-
-
-    // 2. Cria a janela 3D
+    // 3. Janela 3D
     m_view = new Qt3DExtras::Qt3DWindow();
+    m_view->defaultFrameGraph()->setClearColor(QColor(0x1E, 0x1E, 0x1E));
+    // Renderização contínua garante que a rotação do vaso funcione em RHI e software GL (Raspberry Pi)
+    m_view->renderSettings()->setRenderPolicy(Qt3DRender::QRenderSettings::Always);
 
-    m_view->defaultFrameGraph()->setClearColor(
-        QColor(0x1E, 0x1E, 0x1E)
-        );
-
-    m_view->renderSettings()->setRenderPolicy(
-        Qt3DRender::QRenderSettings::OnDemand
-        );
-
-
-    // 3. Incorpora a janela 3D no QMainWindow
     m_container3D = QWidget::createWindowContainer(m_view, this);
     setCentralWidget(m_container3D);
 
-
-    m_painelPlantio = new QGroupBox(this);
-    m_painelPlantio->setTitle("CONTROLE DO CULTIVO");
-    m_painelPlantio->setVisible(false);
-
-    auto *layoutPlantio = new QVBoxLayout(m_painelPlantio);
-
-    m_labelDataPlantio = new QLabel("Data do plantio: Não iniciado", m_painelPlantio);
-    m_labelDiasCultivo = new QLabel("Dias de cultivo: 0", m_painelPlantio);
-    m_labelFaseCultivo = new QLabel("Fase: Não iniciada", m_painelPlantio);
-    m_labelStatusCultivo = new QLabel("Status: Aguardando plantio", m_painelPlantio);
-
-    layoutPlantio->addWidget(m_labelDataPlantio);
-    layoutPlantio->addWidget(m_labelDiasCultivo);
-    layoutPlantio->addWidget(m_labelFaseCultivo);
-    layoutPlantio->addWidget(m_labelStatusCultivo);
-
-    //===============================================
-    // Graficos chart
-    //===============================================
-
-
-    m_graficoBomba = new QChart();
-
-    m_graficoBomba->setTitle("IRRIGAÇÃO");
-    m_graficoBomba->legend()->hide();
-
-    m_graficoBomba->setBackgroundBrush(QColor(15, 35, 28));
-
-    m_graficoBomba->setTitleBrush(Qt::white);
-
-    // Título do gráfico
-    m_graficoBomba->setTitleFont(QFont("Arial", 24, QFont::Bold));
-
-    m_serieBomba = new QLineSeries();
-
-    m_serieBomba->setColor(QColor(80, 220, 140));
-
-    m_graficoBomba->addSeries(m_serieBomba);
-
-    //estado da bomba
-    m_eixoEstado = new QValueAxis();
-
-    m_eixoEstado->setRange(0,1);
-    m_eixoEstado->setTickCount(2);
-    m_eixoEstado->setLabelFormat("%d");
-    m_eixoEstado->setLabelsColor(Qt::white);
-
-
-    m_graficoBomba->addAxis(m_eixoEstado, Qt::AlignLeft);
-
-    m_serieBomba->attachAxis(m_eixoEstado);
-
-    // eixo horizontal linha do tempo
-    m_eixoTempo = new QDateTimeAxis();
-    m_eixoData = new QDateTimeAxis();
-
-    m_eixoTempo->setFormat("HH:mm:ss");
-    m_eixoData->setFormat("dd/MM/yy");
-    m_eixoTempo->setLabelsColor(Qt::white);
-
-    m_eixoTempo->setLabelsFont(
-        QFont("Arial", 22, QFont::Bold)
-        );
-
-    m_eixoData->setLabelsFont(
-        QFont("Arial", 22, QFont::Bold)
-        );
-
-    QDateTime agora = QDateTime::currentDateTime();
-
-    m_eixoTempo->setRange(
-        agora.addSecs(-300),
-        agora
-        );
-
-    m_graficoBomba->addAxis(m_eixoTempo, Qt::AlignBottom);
-
-    m_serieBomba->attachAxis(m_eixoTempo);
-
-
-    m_graficoBomba->addAxis(m_eixoData, Qt::AlignBottom);
-
-    m_serieBomba->attachAxis(m_eixoData);
-
-    m_visualizadorGrafico = new QChartView(m_graficoBomba);
-
-    m_visualizadorGrafico->setRenderHint(QPainter::Antialiasing);
-
-    m_visualizadorGrafico->setFixedSize(800,350);
-
-    m_visualizadorGrafico->setStyleSheet("background-color: rgb(15, 35, 28);");
-
-
-    // 4. Configuração da câmera
+    // 4. Câmera
     Qt3DRender::QCamera *camera = m_view->camera();
+    camera->lens()->setPerspectiveProjection(45.0f, 16.0f / 9.0f, 0.1f, 100.0f);
+    camera->setPosition(QVector3D(0.0f, 2.2f, 7.5f));
+    camera->setViewCenter(QVector3D(0.0f, 0.4f, 0.0f));
 
-    camera->lens()->setPerspectiveProjection(
-        45.0f,
-        16.0f / 9.0f,
-        0.1f,
-        100.0f
-        );
-
-    camera->setPosition(
-        QVector3D(0.0f, 2.2f, 7.5f)
-        );
-
-    camera->setViewCenter(
-        QVector3D(0.0f, 0.4f, 0.0f)
-        );
-
-
-    // 5. Entidade raiz da cena
+    // 5. Raiz da cena 3D
     auto *rootEntity = new Qt3DCore::QEntity();
 
-
-
-    // =====================================================
-    // PAINEL VISUAL DE CONTROLE DO CULTIVO
-    // =====================================================
-
-    QImage imagemPainelPlantio(700, 500, QImage::Format_RGBA8888);
-
-    imagemPainelPlantio.fill(QColor(15, 35, 28, 255));
-
-    QPainter painterPlantio(&imagemPainelPlantio);
-
-    painterPlantio.setRenderHint(QPainter::Antialiasing);
-
-    painterPlantio.setPen(QColor(255, 255, 255, 100));
-    painterPlantio.setBrush(QColor(15, 35, 28, 255));
-
-    painterPlantio.drawRoundedRect(5, 5, 690, 490, 25, 25);
-
-    painterPlantio.setPen(Qt::white);
-    painterPlantio.setFont(QFont("Arial", 30, QFont::Bold));
-
-    painterPlantio.drawText(30, 65, "CONTROLE DO CULTIVO");
-
-    painterPlantio.setFont(QFont("Arial", 23));
-
-    painterPlantio.drawText(30, 155, "Data do plantio: Nao iniciado");
-    painterPlantio.drawText(30, 235, "Dias de cultivo: 0");
-    painterPlantio.drawText(30, 315, "Fase: Nao iniciada");
-    painterPlantio.drawText(30, 395, "Status: Aguardando plantio");
-
-    painterPlantio.end();
-
-    QString caminhoPainelPlantio =
-        QCoreApplication::applicationDirPath() + "/painel_plantio.png";
-
-    imagemPainelPlantio.save(caminhoPainelPlantio);
-
-
-
-
-    QImage imagemGrafico(800, 350, QImage::Format_RGBA8888);
-
-    imagemGrafico.fill(QColor(15, 35, 28));
-
-    QPainter painterGrafico(&imagemGrafico);
-
-    m_visualizadorGrafico->render(&painterGrafico);
-
-    painterGrafico.end();
-
-    QString caminhoGrafico = QCoreApplication::applicationDirPath() +"/grafico_bomba.png";
-
-
-    imagemGrafico.save(caminhoGrafico);
-
-
-
-
-    //================================================================================
-    // painel 3d de irrigação
-    //================================================================================
-
-    auto *graficoEntity = new Qt3DCore::QEntity(rootEntity);
-
-
-
-    auto *graficoMesh = new Qt3DExtras::QPlaneMesh();
-    graficoMesh->setWidth(2.4f);
-    graficoMesh->setHeight(1.05f);
-    m_texturaGraficoBomba = new Qt3DRender::QTextureLoader(graficoEntity);
-    m_texturaGraficoBomba->setSource(QUrl::fromLocalFile(caminhoGrafico));
-    m_texturaGraficoBomba->setMirrored(false);
-    auto *graficoMaterial = new Qt3DExtras::QTextureMaterial();
-    graficoMaterial->setTexture(m_texturaGraficoBomba);
-    auto *graficoTransform = new Qt3DCore::QTransform();
-    graficoTransform->setTranslation(QVector3D(-2.0f, 1.5f, 0.0f));
-    graficoTransform->setRotationX(76.5f);
-
-    graficoEntity->addComponent(graficoMesh);
-    graficoEntity->addComponent(graficoMaterial);
-    graficoEntity->addComponent(graficoTransform);
-
+    // 6. Gráfico de irrigação (configuração offscreen limpa)
+    configurarGraficoBomba();
 
     // =====================================================
-    // PAINEL 3D DE CONTROLE DO CULTIVO
+    // LAYOUT SIMÉTRICO COM MARGENS SEGURAS DAS BORDAS
+    // Área visível em z=0: X ≈ [-5.68, +5.68], Y ≈ [-2.80, +3.60]
+    // Coluna esquerda: X = -2.85 (bordas [-4.10, -1.60])
+    // Coluna direita:  X = +3.10 (bordas [+2.10, +4.10])
+    // Botão inferior:  X =  0.00, Y = -2.05 (bordas [-1.40, +1.40])
     // =====================================================
 
-    auto *painelPlantioEntity = new Qt3DCore::QEntity(rootEntity);
+    // Coluna Esquerda - Gráfico de Irrigação
+    criarPlanoTexturizado(
+        rootEntity,
+        2.50f,
+        1.20f,
+        QVector3D(-2.85f, 1.45f, 0.0f),
+        &m_texturaGraficoBomba);
 
-    auto *painelPlantioMesh = new Qt3DExtras::QPlaneMesh();
-    painelPlantioMesh->setWidth(2.4f);
-    painelPlantioMesh->setHeight(1.7f);
+    // Coluna Esquerda - Painel Controle do Cultivo
+    criarPlanoTexturizado(
+        rootEntity,
+        2.50f,
+        1.65f,
+        QVector3D(-2.85f, -0.35f, 0.0f),
+        &m_texturaPainelPlantio);
 
-    m_texturaPainelPlantio =
-        new Qt3DRender::QTextureLoader(painelPlantioEntity);
+    // Coluna Direita - 4 Indicadores alinhados
+    criarPlanoTexturizado(
+        rootEntity,
+        2.00f,
+        0.72f,
+        QVector3D(3.10f, 1.65f, 0.0f),
+        &m_texturaTemperatura);
 
-    m_texturaPainelPlantio->setSource(
-        QUrl::fromLocalFile(caminhoPainelPlantio)
-        );
+    criarPlanoTexturizado(
+        rootEntity,
+        2.00f,
+        0.72f,
+        QVector3D(3.10f, 0.75f, 0.0f),
+        &m_texturaUmidadeAr);
 
-    m_texturaPainelPlantio->setMirrored(false);
+    criarPlanoTexturizado(
+        rootEntity,
+        2.00f,
+        0.72f,
+        QVector3D(3.10f, -0.15f, 0.0f),
+        &m_texturaUmidadeSolo);
 
-    auto *painelPlantioMaterial =
-        new Qt3DExtras::QTextureMaterial();
+    criarPlanoTexturizado(
+        rootEntity,
+        2.00f,
+        0.72f,
+        QVector3D(3.10f, -1.05f, 0.0f),
+        &m_texturaCooler);
 
-    painelPlantioMaterial->setTexture(m_texturaPainelPlantio);
-
-    auto *painelPlantioTransform =
-        new Qt3DCore::QTransform();
-
-    // Posição provisória à esquerda do vaso
-    painelPlantioTransform->setTranslation(
-        QVector3D(-2.0f, -1.0f, 0.0f)
-        );
-
-    painelPlantioTransform->setRotationX(76.5f);
-
-    painelPlantioEntity->addComponent(painelPlantioMesh);
-    painelPlantioEntity->addComponent(painelPlantioMaterial);
-    painelPlantioEntity->addComponent(painelPlantioTransform);
-
-
-    // =====================================================
-    // 6. IMAGEM DO INDICADOR DE UMIDADE DO AR
-    // =====================================================
-
-    QImage imagemIndicador(
-        512,
-        200,
-        QImage::Format_RGBA8888
-        );
-
-    imagemIndicador.fill(
-        QColor(15, 35, 28, 255)
-        );
-
-    QPainter painter(&imagemIndicador);
-
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    painter.setBrush(
-        QColor(15, 35, 28, 255)
-        );
-
-    painter.setPen(
-        QColor(255, 255, 255, 100)
-        );
-
-    painter.drawRoundedRect(
-        5, 5, 502, 190, 25, 25
-        );
-
-    painter.setPen(Qt::white);
-
-    painter.setFont(
-        QFont("Arial", 22, QFont::Bold)
-        );
-
-    painter.drawText(
-        25, 65, "UMIDADE DO AR"
-        );
-
-    painter.setFont(
-        QFont("Arial", 48, QFont::Bold)
-        );
-
-    painter.drawText(
-        25, 140, "68%"
-        );
-
-    painter.end();
-
-
-    // Salva a imagem
-    QString caminhoIndicador =
-        QCoreApplication::applicationDirPath()
-        + "/indicador.png";
-
-    imagemIndicador.save(caminhoIndicador);
-
+    // Texturas iniciais (aguardando leitura real do ESP32)
+    atualizarCard(m_texturaTemperatura, "temperatura", "TEMPERATURA DO AR", "--");
+    atualizarCard(m_texturaUmidadeAr, "umidade_ar", "UMIDADE DO AR", "--");
+    atualizarCard(m_texturaUmidadeSolo, "umidade_solo", "UMIDADE DO SOLO", "--");
+    atualizarCard(m_texturaCooler, "cooler", "COOLER", "DESLIGADO", "", QColor(180, 200, 190));
+    renderizarGraficoBomba();
 
     // =====================================================
-    // 7. IMAGEM DO INDICADOR DE TEMPERATURA DO AR
+    // FUNDO DO CENÁRIO
     // =====================================================
-
-    QImage imagemTemperatura(
-        512,
-        200,
-        QImage::Format_RGBA8888
-        );
-
-    imagemTemperatura.fill(
-        QColor(15, 35, 28, 255)
-        );
-
-    QPainter painterTemperatura(&imagemTemperatura);
-
-    painterTemperatura.setRenderHint(
-        QPainter::Antialiasing
-        );
-
-    painterTemperatura.setBrush(
-        QColor(15, 35, 28, 255)
-        );
-
-    painterTemperatura.setPen(
-        QColor(255, 255, 255, 100)
-        );
-
-    painterTemperatura.drawRoundedRect(
-        5, 5, 502, 190, 25, 25
-        );
-
-    painterTemperatura.setPen(Qt::white);
-
-    painterTemperatura.setFont(
-        QFont("Arial", 22, QFont::Bold)
-        );
-
-    painterTemperatura.drawText(
-        25, 65, "TEMPERATURA DO AR"
-        );
-
-    painterTemperatura.setFont(
-        QFont("Arial", 48, QFont::Bold)
-        );
-
-    painterTemperatura.drawText(
-        25, 140, "27.5 C"
-        );
-
-    painterTemperatura.end();
-
-
-    QString caminhoTemperatura =
-        QCoreApplication::applicationDirPath()
-        + "/temperatura.png";
-
-    imagemTemperatura.save(caminhoTemperatura);
-
-
-    // =====================================================
-    // 8. IMAGEM DO INDICADOR DE UMIDADE DO SOLO
-    // =====================================================
-
-    QImage imagemSolo(
-        512,
-        200,
-        QImage::Format_RGBA8888
-        );
-
-    imagemSolo.fill(
-        QColor(15, 35, 28, 255)
-        );
-
-    QPainter painterSolo(&imagemSolo);
-
-    painterSolo.setRenderHint(
-        QPainter::Antialiasing
-        );
-
-    painterSolo.setBrush(
-        QColor(15, 35, 28, 255)
-        );
-
-    painterSolo.setPen(
-        QColor(255, 255, 255, 100)
-        );
-
-    painterSolo.drawRoundedRect(
-        5, 5, 502, 190, 25, 25
-        );
-
-    painterSolo.setPen(Qt::white);
-
-    painterSolo.setFont(
-        QFont("Arial", 22, QFont::Bold)
-        );
-
-    painterSolo.drawText(
-        25, 65, "UMIDADE DO SOLO"
-        );
-
-    painterSolo.setFont(
-        QFont("Arial", 48, QFont::Bold)
-        );
-
-    painterSolo.drawText(
-        25, 140, "65%"
-        );
-
-    painterSolo.end();
-
-
-    QString caminhoSolo =
-        QCoreApplication::applicationDirPath()
-        + "/solo.png";
-
-    imagemSolo.save(caminhoSolo);
-
-
-    // =====================================================
-    // 9. CARTÃO 3D - UMIDADE DO AR
-    // =====================================================
-
-    auto *cartaoEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *cartaoMesh =
-        new Qt3DExtras::QPlaneMesh();
-
-    cartaoMesh->setWidth(1.8f);
-    cartaoMesh->setHeight(0.7f);
-
-    auto *texturaIndicador =
-        new Qt3DRender::QTextureLoader(cartaoEntity);
-
-    m_texturaUmidadeAr = texturaIndicador;
-
-    texturaIndicador->setSource(
-        QUrl::fromLocalFile(caminhoIndicador)
-        );
-
-    texturaIndicador->setMirrored(false);
-
-    auto *cartaoMaterial =
-        new Qt3DExtras::QTextureMaterial();
-
-    cartaoMaterial->setTexture(texturaIndicador);
-
-    auto *cartaoTransform =
-        new Qt3DCore::QTransform();
-
-    cartaoTransform->setTranslation(
-        QVector3D(2.3f, 0.5f, 0.0f)
-        );
-
-    cartaoTransform->setRotationX(76.5f);
-
-    cartaoEntity->addComponent(cartaoMesh);
-    cartaoEntity->addComponent(cartaoMaterial);
-    cartaoEntity->addComponent(cartaoTransform);
-
-
-    // =====================================================
-    // 10. CARTÃO 3D - TEMPERATURA DO AR
-    // =====================================================
-
-    auto *temperaturaEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *temperaturaMesh =
-        new Qt3DExtras::QPlaneMesh();
-
-    temperaturaMesh->setWidth(1.8f);
-    temperaturaMesh->setHeight(0.7f);
-
-    auto *temperaturaTextura =
-        new Qt3DRender::QTextureLoader(temperaturaEntity);
-
-    m_texturaTemperatura = temperaturaTextura;
-
-    temperaturaTextura->setSource(
-        QUrl::fromLocalFile(caminhoTemperatura)
-        );
-
-    temperaturaTextura->setMirrored(false);
-
-    auto *temperaturaMaterial =
-        new Qt3DExtras::QTextureMaterial();
-
-    temperaturaMaterial->setTexture(temperaturaTextura);
-
-    auto *temperaturaTransform =
-        new Qt3DCore::QTransform();
-
-    temperaturaTransform->setTranslation(
-        QVector3D(2.3f, 1.5f, 0.0f)
-        );
-
-    temperaturaTransform->setRotationX(76.5f);
-
-    temperaturaEntity->addComponent(temperaturaMesh);
-    temperaturaEntity->addComponent(temperaturaMaterial);
-    temperaturaEntity->addComponent(temperaturaTransform);
-
-
-    // =====================================================
-    // 11. CARTÃO 3D - UMIDADE DO SOLO
-    // =====================================================
-
-    auto *soloEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *soloMesh =
-        new Qt3DExtras::QPlaneMesh();
-
-    soloMesh->setWidth(1.8f);
-    soloMesh->setHeight(0.7f);
-
-    auto *soloTextura =
-        new Qt3DRender::QTextureLoader(soloEntity);
-
-    m_texturaUmidadeSolo = soloTextura;
-
-    soloTextura->setSource(
-        QUrl::fromLocalFile(caminhoSolo)
-        );
-
-    soloTextura->setMirrored(false);
-
-    auto *soloMaterial =
-        new Qt3DExtras::QTextureMaterial();
-
-    soloMaterial->setTexture(soloTextura);
-
-    auto *soloTransform =
-        new Qt3DCore::QTransform();
-
-    soloTransform->setTranslation(
-        QVector3D(2.3f, -0.5f, 0.0f)
-        );
-
-    soloTransform->setRotationX(76.5f);
-
-    soloEntity->addComponent(soloMesh);
-    soloEntity->addComponent(soloMaterial);
-    soloEntity->addComponent(soloTransform);
-
-
-    // =====================================================
-    // 12. FUNDO DO CENÁRIO
-    // =====================================================
-
-    auto *fundoEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *fundoMesh =
-        new Qt3DExtras::QPlaneMesh();
-
+    auto *fundoEntity = new Qt3DCore::QEntity(rootEntity);
+    auto *fundoMesh = new Qt3DExtras::QPlaneMesh();
     fundoMesh->setWidth(22.0f);
     fundoMesh->setHeight(14.4f);
 
-    auto *fundoTextura =
-        new Qt3DRender::QTextureLoader(fundoEntity);
-
-    fundoTextura->setSource(
-        QUrl("qrc:/fundo_cultivo.png")
-        );
-
+    auto *fundoTextura = new Qt3DRender::QTextureLoader(fundoEntity);
+    fundoTextura->setGenerateMipMaps(false);
+    fundoTextura->setMinificationFilter(Qt3DRender::QAbstractTexture::Linear);
+    fundoTextura->setMagnificationFilter(Qt3DRender::QAbstractTexture::Linear);
+    fundoTextura->setSource(QUrl("qrc:/fundo_cultivo.png"));
     fundoTextura->setMirrored(false);
 
-    connect(
-        fundoTextura,
-        &Qt3DRender::QAbstractTexture::statusChanged,
-        this,
-        [](Qt3DRender::QAbstractTexture::Status status) {
-            qDebug() << "Status da textura:" << status;
-        }
-        );
-
-    auto *fundoMaterial =
-        new Qt3DExtras::QTextureMaterial();
-
+    auto *fundoMaterial = new Qt3DExtras::QTextureMaterial();
     fundoMaterial->setTexture(fundoTextura);
 
-    auto *fundoTransform =
-        new Qt3DCore::QTransform();
-
-    fundoTransform->setTranslation(
-        QVector3D(0.0f, 1.6f, -5.0f)
-        );
-
-    fundoTransform->setRotationX(76.5f);
-    fundoTransform->setRotationY(0.0f);
-    fundoTransform->setRotationZ(0.0f);
+    auto *fundoTransform = new Qt3DCore::QTransform();
+    fundoTransform->setTranslation(QVector3D(0.0f, 1.6f, -5.0f));
+    fundoTransform->setRotationX(INCLINACAO_PAINEIS_X);
 
     fundoEntity->addComponent(fundoMesh);
     fundoEntity->addComponent(fundoMaterial);
     fundoEntity->addComponent(fundoTransform);
 
-
     // =====================================================
-    // 13. ILUMINAÇÃO
+    // ILUMINAÇÃO
     // =====================================================
-
-    auto *lightEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *light =
-        new Qt3DRender::QDirectionalLight(lightEntity);
-
+    auto *lightEntity = new Qt3DCore::QEntity(rootEntity);
+    auto *light = new Qt3DRender::QDirectionalLight(lightEntity);
     light->setColor(Qt::white);
     light->setIntensity(0.9f);
-
-    light->setWorldDirection(
-        QVector3D(-0.5f, -1.0f, -0.8f)
-        );
-
+    light->setWorldDirection(QVector3D(-0.5f, -1.0f, -0.8f));
     lightEntity->addComponent(light);
 
-
     // =====================================================
-    // 14. GRUPO DO VASO E DA AREIA
+    // GRUPO DO VASO E DA AREIA
     // =====================================================
-
-    auto *conjuntoEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    m_modeloTransform =
-        new Qt3DCore::QTransform();
-
+    auto *conjuntoEntity = new Qt3DCore::QEntity(rootEntity);
+    m_modeloTransform = new Qt3DCore::QTransform();
     m_modeloTransform->setScale(0.55f);
-
-    m_modeloTransform->setRotation(
-        QQuaternion::fromEulerAngles(12.0f, 0.0f, 0.0f)
-        );
-
+    m_modeloTransform->setRotation(QQuaternion::fromEulerAngles(12.0f, 0.0f, 0.0f));
     conjuntoEntity->addComponent(m_modeloTransform);
 
-    // Rotação automática do vaso
-    m_timerRotacao = new QTimer(this);
-
-    connect(m_timerRotacao, &QTimer::timeout, this, [this]() {
-
-        m_rotY += 0.15f;
-
+    // Animação sincronizada 1:1 com cada frame renderizado pelo Qt 3D (elimina engasgos de timer/VSync)
+    auto *frameAction = new Qt3DLogic::QFrameAction(conjuntoEntity);
+    connect(frameAction, &Qt3DLogic::QFrameAction::triggered, this, [this](float dt) {
+        const float deltaSeg = qBound(0.0f, dt, 0.05f);
+        m_rotY += 15.0f * deltaSeg;
         if (m_rotY >= 360.0f) {
             m_rotY -= 360.0f;
         }
-
         m_modeloTransform->setRotation(
-            QQuaternion::fromEulerAngles(12.0f, m_rotY, 0.0f)
-            );
-
+            QQuaternion::fromEulerAngles(12.0f, m_rotY, 0.0f));
     });
+    conjuntoEntity->addComponent(frameAction);
 
-    m_timerRotacao->start(30);
+    const QString appDir = QCoreApplication::applicationDirPath();
 
-
-    const QString appDir =
-        QCoreApplication::applicationDirPath();
-
-
-    // =====================================================
-    // 15. FUNÇÃO PARA CARREGAR MODELOS 3D
-    // =====================================================
-
-    auto carregarMalha =
-        [this, &appDir](const QString &nomeArquivo)
-        -> Qt3DRender::QMesh * {
-
+    auto carregarMalha = [this, &appDir](const QString &nomeArquivo) -> Qt3DRender::QMesh * {
         auto *mesh = new Qt3DRender::QMesh();
 
-        connect(
-            mesh,
-            &Qt3DRender::QMesh::statusChanged,
-            this,
-            [this, nomeArquivo](Qt3DRender::QMesh::Status status) {
+        connect(mesh, &Qt3DRender::QMesh::statusChanged, this,
+                [this, nomeArquivo](Qt3DRender::QMesh::Status status) {
+                    if (status == Qt3DRender::QMesh::Ready) {
+                        m_modeloTransform->setScale(0.5501f);
+                        m_modeloTransform->setScale(0.55f);
+                    } else if (status == Qt3DRender::QMesh::Error) {
+                        qWarning() << "Falha ao carregar malha 3D:" << nomeArquivo;
+                    }
+                });
 
-                if (status == Qt3DRender::QMesh::Ready) {
-
-                    m_modeloTransform->setScale(0.5501f);
-                    m_modeloTransform->setScale(0.55f);
-
-                } else if (status == Qt3DRender::QMesh::Error) {
-
-                    qWarning()
-                    << "Falha ao carregar malha 3D:"
-                    << nomeArquivo;
-                }
-            }
-            );
-
-        if (QFile::exists(":/"+ nomeArquivo)) {
-
-            mesh->setSource(
-                QUrl("qrc:/" + nomeArquivo)
-                );
-
+        if (QFile::exists(":/" + nomeArquivo)) {
+            mesh->setSource(QUrl("qrc:/" + nomeArquivo));
         } else if (QFile::exists(appDir + "/" + nomeArquivo)) {
-
-            mesh->setSource(
-                QUrl::fromLocalFile(
-                    appDir + "/" + nomeArquivo
-                    )
-                );
-
+            mesh->setSource(QUrl::fromLocalFile(appDir + "/" + nomeArquivo));
         } else {
-
-            qWarning()
-            << "Arquivo 3D nao encontrado:"
-            << appDir + "/" + nomeArquivo;
+            qWarning() << "Arquivo 3D nao encontrado:" << appDir + "/" + nomeArquivo;
         }
 
         return mesh;
     };
 
-
-    // =====================================================
-    // 16. VASO
-    // =====================================================
-
-    auto *vasoEntity =
-        new Qt3DCore::QEntity(conjuntoEntity);
-
-    Qt3DRender::QMesh *vasoMesh =
-        carregarMalha("vaso.obj");
-
-    auto *vasoMaterial =
-        new Qt3DExtras::QPhongMaterial();
-
-    vasoMaterial->setDiffuse(
-        QColor(0xC8, 0x6D, 0x51)
-        );
-
-    vasoMaterial->setAmbient(
-        QColor(0x4A, 0x28, 0x1E)
-        );
-
+    // Vaso
+    auto *vasoEntity = new Qt3DCore::QEntity(conjuntoEntity);
+    auto *vasoMaterial = new Qt3DExtras::QPhongMaterial();
+    vasoMaterial->setDiffuse(QColor(0xC8, 0x6D, 0x51));
+    vasoMaterial->setAmbient(QColor(0x4A, 0x28, 0x1E));
     vasoMaterial->setShininess(0.0f);
-
-    vasoEntity->addComponent(vasoMesh);
+    vasoEntity->addComponent(carregarMalha("vaso.obj"));
     vasoEntity->addComponent(vasoMaterial);
 
-
-    // =====================================================
-    // 17. AREIA
-    // =====================================================
-
-    auto *areiaEntity =
-        new Qt3DCore::QEntity(conjuntoEntity);
-
-    Qt3DRender::QMesh *areiaMesh =
-        carregarMalha("areia.obj");
-
-    auto *areiaMaterial =
-        new Qt3DExtras::QPhongMaterial();
-
-    areiaMaterial->setDiffuse(
-        QColor(0xD9, 0xB3, 0x82)
-        );
-
-    areiaMaterial->setAmbient(
-        QColor(0x52, 0x43, 0x30)
-        );
-
+    // Areia
+    auto *areiaEntity = new Qt3DCore::QEntity(conjuntoEntity);
+    auto *areiaMaterial = new Qt3DExtras::QPhongMaterial();
+    areiaMaterial->setDiffuse(QColor(0xD9, 0xB3, 0x82));
+    areiaMaterial->setAmbient(QColor(0x52, 0x43, 0x30));
     areiaMaterial->setShininess(0.0f);
-
-    areiaEntity->addComponent(areiaMesh);
+    areiaEntity->addComponent(carregarMalha("areia.obj"));
     areiaEntity->addComponent(areiaMaterial);
 
-
     // =====================================================
-    // 18. SELETOR DE SEMENTES
+    // SELETOR DE SEMENTES (CENTRALIZADO NA BASE, SEM SOBREPOSIÇÃO)
     // =====================================================
+    m_seletorPlantaEntity = criarPlanoTexturizado(
+        rootEntity,
+        2.80f,
+        0.58f,
+        QVector3D(0.0f, -2.05f, 0.0f),
+        &m_texturaSeletorPlanta);
 
-    m_seletorPlantaEntity =
-        new Qt3DCore::QEntity(rootEntity);
-
-    auto *seletorTransform =
-        new Qt3DCore::QTransform();
-
-    seletorTransform->setScale(1.0f);
-    seletorTransform->setTranslation(
-        QVector3D(0.0f, -2.2f, 0.0f)
-        );
-    seletorTransform->setRotationX(76.5f);
-
-    m_seletorPlantaEntity->addComponent(seletorTransform);
-
-
-    auto *seletorMesh =
-        new Qt3DExtras::QPlaneMesh();
-
-    seletorMesh->setWidth(3.0f);
-    seletorMesh->setHeight(0.65f);
-
-    m_seletorPlantaEntity->addComponent(seletorMesh);
-
-    auto *pickerSeletor =
-        new Qt3DRender::QObjectPicker(m_seletorPlantaEntity);
-
-    pickerSeletor->setHoverEnabled(true);
-
+    auto *pickerSeletor = new Qt3DRender::QObjectPicker(m_seletorPlantaEntity);
+    pickerSeletor->setHoverEnabled(false); // Evita raycast contínuo na CPU do Raspberry Pi
     m_seletorPlantaEntity->addComponent(pickerSeletor);
 
-    connect(
-        pickerSeletor,
-        &Qt3DRender::QObjectPicker::clicked,
-        this,
-        [this](Qt3DRender::QPickEvent *evento)
-        {
-            Q_UNUSED(evento);
+    connect(pickerSeletor, &Qt3DRender::QObjectPicker::clicked, this,
+            [this](Qt3DRender::QPickEvent *evento) {
+                Q_UNUSED(evento);
 
-            if (m_seletorPlanta->count() <= 1) {
-                qWarning() << "Nenhuma semente cadastrada.";
-                return;
-            }
-
-            QStringList sementes;
-
-            for (int i = 1; i < m_seletorPlanta->count(); i++) {
-                sementes.append(m_seletorPlanta->itemText(i));
-            }
-
-            bool confirmado = false;
-
-            QString sementeSelecionada = QInputDialog::getItem(
-                this,
-                "Selecionar semente",
-                "Escolha a planta para o cultivo:",
-                sementes,
-                0,
-                false,
-                &confirmado
-                );
-
-            if (!confirmado || sementeSelecionada.isEmpty()) {
-                return;
-            }
-
-            int indice = m_seletorPlanta->findText(sementeSelecionada);
-
-            if (indice >= 0) {
-
-                m_seletorPlanta->setCurrentIndex(indice);
-
-                QMessageBox::StandardButton resposta =
-                    QMessageBox::question(
+                if (m_plantas.isEmpty()) {
+                    QMessageBox::warning(
                         this,
-                        "Iniciar cultivo",
-                        "Deseja iniciar o cultivo de " + sementeSelecionada + "?",
-                        QMessageBox::Yes | QMessageBox::No
-                        );
+                        "Sem plantas cadastradas",
+                        "Nenhuma semente foi encontrada no banco de dados.");
+                    return;
+                }
+
+                QStringList nomesPlantas;
+                nomesPlantas.reserve(m_plantas.size());
+                for (const Planta &planta : m_plantas) {
+                    nomesPlantas.append(planta.nome);
+                }
+
+                bool confirmado = false;
+                const QString sementeSelecionada = QInputDialog::getItem(
+                    this,
+                    "Selecionar semente",
+                    "Escolha a planta para o cultivo:",
+                    nomesPlantas,
+                    0,
+                    false,
+                    &confirmado);
+
+                if (!confirmado || sementeSelecionada.isEmpty()) {
+                    return;
+                }
+
+                for (const Planta &planta : m_plantas) {
+                    if (planta.nome == sementeSelecionada) {
+                        m_plantaSelecionadaId = planta.id;
+                        m_nomePlantaSelecionada = planta.nome;
+                        break;
+                    }
+                }
+
+                const QMessageBox::StandardButton resposta = QMessageBox::question(
+                    this,
+                    "Iniciar cultivo",
+                    "Deseja iniciar o cultivo de " + sementeSelecionada
+                        + " na fase Germinação?\n"
+                        + "(Caso exista um cultivo ativo, ele será encerrado.)",
+                    QMessageBox::Yes | QMessageBox::No);
 
                 if (resposta == QMessageBox::Yes) {
                     iniciarNovoCultivo();
                 }
-            }
-        }
-        );
+            });
 
-
-    QImage imagemSeletor(
-        900,
-        200,
-        QImage::Format_RGBA8888
-        );
-
-    imagemSeletor.fill(QColor(15, 35, 28, 255));
+    // Imagem do botão seletor (resolução otimizada para a GPU VC4)
+    QImage imagemSeletor(512, 108, QImage::Format_RGBA8888);
+    imagemSeletor.fill(QColor(15, 38, 30, 255));
 
     QPainter painterSeletor(&imagemSeletor);
-
     painterSeletor.setRenderHint(QPainter::Antialiasing);
-
-    painterSeletor.setPen(QColor(255, 255, 255, 180));
-    painterSeletor.setBrush(QColor(15, 35, 28, 255));
-
-    painterSeletor.drawRoundedRect(
-        5, 5, 890, 190, 20, 20
-        );
-
+    painterSeletor.setPen(QPen(QColor(120, 210, 160, 220), 2));
+    painterSeletor.setBrush(QColor(15, 38, 30, 255));
+    painterSeletor.drawRoundedRect(3, 3, 506, 102, 14, 14);
     painterSeletor.setPen(Qt::white);
-
-    painterSeletor.setFont(
-        QFont("Arial", 32, QFont::Bold)
-        );
-
-    painterSeletor.drawText(
-        imagemSeletor.rect(),
-        Qt::AlignCenter,
-        "SELECIONE UMA SEMENTE"
-        );
-
-
-
+    painterSeletor.setFont(QFont("Arial", 18, QFont::Bold));
+    painterSeletor.drawText(imagemSeletor.rect(), Qt::AlignCenter, "SELECIONE UMA SEMENTE");
     painterSeletor.end();
 
-    imagemSeletor = imagemSeletor.mirrored(false, true);
+    atualizarTexturaComImagem(m_texturaSeletorPlanta, "seletor_planta", imagemSeletor);
 
-    QString caminhoSeletor =
-        QCoreApplication::applicationDirPath()
-        + "/seletor_planta.png";
-
-    if (!imagemSeletor.save(caminhoSeletor)) {
-        qWarning() << "Erro ao salvar imagem do seletor.";
-    }
-
-    m_texturaSeletorPlanta =
-        new Qt3DRender::QTextureLoader(m_seletorPlantaEntity);
-
-    m_texturaSeletorPlanta->setSource(
-        QUrl::fromLocalFile(caminhoSeletor)
-        );
-
-    auto *materialSeletor =
-        new Qt3DExtras::QTextureMaterial();
-
-    materialSeletor->setTexture(m_texturaSeletorPlanta);
-
-    m_seletorPlantaEntity->addComponent(materialSeletor);
-
-    // =====================================================
-    // 18. FINALIZA A CENA
-    // =====================================================
+    // Finaliza a cena 3D
     m_view->setRootEntity(rootEntity);
 
     atualizarPainelPlantio();
 }
 
-void MainWindow::resizeEvent(QResizeEvent *event)
+MainWindow::~MainWindow()
 {
-    QMainWindow::resizeEvent(event);
+    delete m_visualizadorGrafico;
+    delete m_plantaRepository;
 
-    if (m_painelPlantio) {
-        m_painelPlantio->setGeometry(
-            20,
-            400,
-            280,
-            180
-            );
+    if (m_bancoDados.isOpen()) {
+        m_bancoDados.close();
+    }
+    const QString nomeConexao = m_bancoDados.connectionName();
+    m_bancoDados = QSqlDatabase();
+    if (!nomeConexao.isEmpty()) {
+        QSqlDatabase::removeDatabase(nomeConexao);
     }
 }
 
-MainWindow::~MainWindow()
+void MainWindow::keyPressEvent(QKeyEvent *event)
 {
-    delete m_plantaRepository;
+    if (event->key() == Qt::Key_Escape) {
+        if (isFullScreen()) {
+            showNormal();
+        } else {
+            showFullScreen();
+        }
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
 }
 
+Qt3DCore::QEntity *MainWindow::criarPlanoTexturizado(
+    Qt3DCore::QEntity *parent,
+    float largura,
+    float altura,
+    const QVector3D &posicao,
+    Qt3DRender::QTextureLoader **outTextura)
+{
+    auto *entity = new Qt3DCore::QEntity(parent);
 
-//==============================================================
-// conexao com banco sql lite
-//===============================================================
+    auto *mesh = new Qt3DExtras::QPlaneMesh();
+    mesh->setWidth(largura);
+    mesh->setHeight(altura);
+
+    auto *textura = new Qt3DRender::QTextureLoader(entity);
+    textura->setGenerateMipMaps(false);
+    textura->setMinificationFilter(Qt3DRender::QAbstractTexture::Linear);
+    textura->setMagnificationFilter(Qt3DRender::QAbstractTexture::Linear);
+    textura->setMirrored(false);
+
+    auto *material = new Qt3DExtras::QTextureMaterial();
+    material->setTexture(textura);
+
+    auto *transform = new Qt3DCore::QTransform();
+    transform->setTranslation(posicao);
+    transform->setRotationX(INCLINACAO_PAINEIS_X);
+
+    entity->addComponent(mesh);
+    entity->addComponent(material);
+    entity->addComponent(transform);
+
+    if (outTextura) {
+        *outTextura = textura;
+    }
+
+    return entity;
+}
+
+void MainWindow::atualizarTexturaComImagem(
+    Qt3DRender::QTextureLoader *textura,
+    const QString &chave,
+    const QImage &imagem)
+{
+    if (!textura || !m_dirTexturas.isValid()) {
+        return;
+    }
+
+    // Alterna entre dois arquivos BMP sem compressão por textura (_a / _b) em tmpfs/temp:
+    // evita compressão zlib (PNG) na CPU do Raspberry Pi e elimina engasgos a cada leitura MQTT.
+    const bool usarB = m_slotTexturaAlternado.value(chave, false);
+    m_slotTexturaAlternado.insert(chave, !usarB);
+
+    const QString sufixoAtual = usarB ? "_b.bmp" : "_a.bmp";
+    const QString sufixoAnterior = usarB ? "_a.bmp" : "_b.bmp";
+
+    const QString caminhoAtual = m_dirTexturas.filePath(chave + sufixoAtual);
+    const QString caminhoAnterior = m_dirTexturas.filePath(chave + sufixoAnterior);
+
+    if (!imagem.save(caminhoAtual, "BMP")) {
+        qWarning() << "Falha ao salvar textura temporária:" << caminhoAtual;
+        return;
+    }
+
+    textura->setSource(QUrl::fromLocalFile(caminhoAtual));
+
+    if (QFile::exists(caminhoAnterior)) {
+        QFile::remove(caminhoAnterior);
+    }
+}
 
 bool MainWindow::conectarBancoDados()
 {
-    m_bancoDados = QSqlDatabase::addDatabase(
-        "QSQLITE", "conexao_smartplanter");
+    m_bancoDados = QSqlDatabase::addDatabase("QSQLITE", "conexao_smartplanter");
 
-    m_bancoDados.setDatabaseName(
-        "C:/Users/leand/smartplanter.db");
+#ifdef Q_OS_WIN
+    const QString caminhoBanco = "C:/Users/leand/smartplanter.db";
+#else
+    QString caminhoBanco = QCoreApplication::applicationDirPath() + "/database/smartplanter.db";
+    if (!QFile::exists(caminhoBanco)) {
+        caminhoBanco = "/home/po/SmartPlanter-Iot/database/smartplanter.db";
+    }
+#endif
+
+    m_bancoDados.setDatabaseName(caminhoBanco);
 
     if (!m_bancoDados.open()) {
-        qDebug() << "Erro ao conectar ao SQLite:"
-                 << m_bancoDados.lastError().text();
-
+        qWarning() << "Erro ao conectar ao SQLite:" << m_bancoDados.lastError().text();
         return false;
     }
 
-    qDebug() << "Banco SQLite conectado com sucesso!";
-
-    qDebug() << "Arquivo SQLite:"
-             << m_bancoDados.databaseName();
-
+    qDebug() << "Banco SQLite conectado:" << m_bancoDados.databaseName();
     return true;
 }
 
-// =========================================================
-// EVENTOS DO MOUSE - ROTAÇÃO DO VASO
-// =========================================================
-
-bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+void MainWindow::carregarPlantas()
 {
-    return QMainWindow::eventFilter(watched, event);
+    if (!m_plantaRepository) {
+        return;
+    }
+
+    bool sucesso = false;
+    m_plantas = m_plantaRepository->listarTodas(sucesso);
+
+    if (!sucesso) {
+        qWarning() << "Não foi possível carregar a lista de plantas.";
+    } else {
+        qDebug() << "Plantas carregadas:" << m_plantas.size();
+    }
 }
 
-void MainWindow::atualizarDados(
-    const QString &topico,
-    const QString &mensagem)
+void MainWindow::configurarGraficoBomba()
+{
+    m_graficoBomba = new QChart();
+    m_graficoBomba->setTitle("IRRIGAÇÃO (BOMBA)");
+    m_graficoBomba->legend()->hide();
+    m_graficoBomba->setAnimationOptions(QChart::NoAnimation);
+    m_graficoBomba->setBackgroundBrush(QColor(15, 35, 28));
+    m_graficoBomba->setBackgroundPen(Qt::NoPen);
+    m_graficoBomba->setTitleBrush(Qt::white);
+    m_graficoBomba->setTitleFont(QFont("Arial", 13, QFont::Bold));
+    m_graficoBomba->setMargins(QMargins(8, 6, 12, 6));
+
+    m_serieBomba = new QLineSeries();
+    QPen penSerie(QColor(80, 225, 145));
+    penSerie.setWidth(2);
+    m_serieBomba->setPen(penSerie);
+    m_graficoBomba->addSeries(m_serieBomba);
+
+    m_eixoEstado = new QValueAxis();
+    m_eixoEstado->setRange(0, 1);
+    m_eixoEstado->setTickCount(2);
+    m_eixoEstado->setLabelFormat("%d");
+    m_eixoEstado->setLabelsColor(Qt::white);
+    m_eixoEstado->setLabelsFont(QFont("Arial", 9, QFont::Bold));
+    m_eixoEstado->setGridLineColor(QColor(255, 255, 255, 45));
+    m_graficoBomba->addAxis(m_eixoEstado, Qt::AlignLeft);
+    m_serieBomba->attachAxis(m_eixoEstado);
+
+    m_eixoTempo = new QDateTimeAxis();
+    m_eixoTempo->setFormat("HH:mm:ss");
+    m_eixoTempo->setTickCount(4);
+    m_eixoTempo->setLabelsColor(Qt::white);
+    m_eixoTempo->setLabelsFont(QFont("Arial", 8, QFont::Bold));
+    m_eixoTempo->setGridLineColor(QColor(255, 255, 255, 45));
+
+    const QDateTime agora = QDateTime::currentDateTime();
+    m_eixoTempo->setRange(agora.addSecs(-JANELA_GRAFICO_SEGUNDOS), agora);
+
+    m_graficoBomba->addAxis(m_eixoTempo, Qt::AlignBottom);
+    m_serieBomba->attachAxis(m_eixoTempo);
+
+    m_visualizadorGrafico = new QChartView(m_graficoBomba);
+    m_visualizadorGrafico->setRenderHint(QPainter::Antialiasing);
+    m_visualizadorGrafico->setFixedSize(560, 270);
+    m_visualizadorGrafico->setStyleSheet("background-color: rgb(15, 35, 28); border: none;");
+    m_graficoBomba->resize(560, 270);
+
+    // Atualiza a linha do tempo do gráfico a cada 5s para não congelar quando a bomba fica ociosa
+    m_timerGrafico = new QTimer(this);
+    m_timerGrafico->setInterval(5000);
+    connect(m_timerGrafico, &QTimer::timeout, this, [this]() {
+        if (m_estadoGraficoInicializado) {
+            atualizarGraficoBomba();
+        }
+    });
+    m_timerGrafico->start();
+}
+
+void MainWindow::renderizarGraficoBomba()
+{
+    if (!m_visualizadorGrafico || !m_graficoBomba || !m_texturaGraficoBomba) {
+        return;
+    }
+
+    QImage imagemGrafico(560, 270, QImage::Format_RGBA8888);
+    imagemGrafico.fill(QColor(15, 35, 28, 255));
+
+    m_visualizadorGrafico->resize(560, 270);
+    m_graficoBomba->resize(560, 270);
+    m_visualizadorGrafico->ensurePolished();
+
+    QPainter painter(&imagemGrafico);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    m_visualizadorGrafico->scene()->render(
+        &painter,
+        QRectF(4, 4, 552, 262),
+        m_visualizadorGrafico->scene()->sceneRect());
+
+    // Borda padronizada com os demais cards
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(255, 255, 255, 110), 2));
+    painter.drawRoundedRect(3, 3, 554, 264, 14, 14);
+    painter.end();
+
+    atualizarTexturaComImagem(m_texturaGraficoBomba, "grafico_bomba", imagemGrafico);
+}
+
+void MainWindow::atualizarDados(const QString &topico, const QString &mensagem)
 {
     if (topico == "smartplanter/umidade_ar") {
+        bool ok = false;
+        const double val = mensagem.toDouble(&ok);
+        const QString texto = ok ? QString::number(val, 'f', 1) + "%" : mensagem + "%";
 
-        atualizarCard(
-            m_texturaUmidadeAr,
-            "UMIDADE DO AR",
-            mensagem,
-            "%"
-            );
+        atualizarCard(m_texturaUmidadeAr, "umidade_ar", "UMIDADE DO AR", texto);
 
     } else if (topico == "smartplanter/temperatura_ar") {
+        bool ok = false;
+        const double val = mensagem.toDouble(&ok);
+        const QString texto = ok ? QString::number(val, 'f', 1) + " °C" : mensagem + " °C";
 
-        atualizarCard(
-            m_texturaTemperatura,
-            "TEMPERATURA DO AR",
-            mensagem,
-            "C"
-            );
+        atualizarCard(m_texturaTemperatura, "temperatura", "TEMPERATURA DO AR", texto);
 
     } else if (topico == "smartplanter/umidade_solo") {
+        bool ok = false;
+        const int leitura = mensagem.toInt(&ok);
+        QString subtitulo;
+        QColor corValor = Qt::white;
+
+        if (ok) {
+            if (leitura <= LIMITE_SOLO_SECO) {
+                subtitulo = "SOLO SECO";
+                corValor = QColor(255, 165, 90);
+            } else if (leitura >= LIMITE_SOLO_UMIDO) {
+                subtitulo = "SOLO ÚMIDO";
+                corValor = QColor(100, 230, 155);
+            } else {
+                subtitulo = "FAIXA IDEAL";
+                corValor = QColor(170, 235, 200);
+            }
+        }
 
         atualizarCard(
             m_texturaUmidadeSolo,
-            "UMIDADE DO SOLO",
-            mensagem,
-            "%"
-            );
+            "umidade_solo",
+            "UMIDADE DO SOLO (ADC)",
+            ok ? QString::number(leitura) : mensagem,
+            subtitulo,
+            corValor);
+
     } else if (topico == "smartplanter/estado_bomba") {
-
+        bool novoEstado = false;
         if (mensagem == "LIGADA") {
-            m_bombaLigada = true;
-
+            novoEstado = true;
         } else if (mensagem == "DESLIGADA") {
-            m_bombaLigada = false;
-
+            novoEstado = false;
         } else {
             return;
         }
 
-        atualizarGraficoBomba();
+        const qint64 agora = QDateTime::currentMSecsSinceEpoch();
+        if (!m_estadoGraficoInicializado || novoEstado != m_bombaLigada) {
+            m_bombaLigada = novoEstado;
+            m_estadoGraficoInicializado = true;
+            m_historicoBomba.append(qMakePair(agora, m_bombaLigada ? 1 : 0));
+            atualizarGraficoBomba();
+        }
 
-        qDebug() << "Estado da bomba:"
-                 << (m_bombaLigada ? "LIGADA" : "DESLIGADA");
+    } else if (topico == "smartplanter/estado_cooler") {
+        if (mensagem == "LIGADO") {
+            atualizarCard(
+                m_texturaCooler,
+                "cooler",
+                "COOLER",
+                "LIGADO",
+                "RESFRIANDO",
+                QColor(100, 225, 255));
+        } else if (mensagem == "DESLIGADO") {
+            atualizarCard(
+                m_texturaCooler,
+                "cooler",
+                "COOLER",
+                "DESLIGADO",
+                "EM ESPERA",
+                QColor(180, 200, 190));
+        }
     }
 }
-
-//====================================================================================================================================
-//grafico bom
-//====================================================================================================================================
 
 void MainWindow::atualizarGraficoBomba()
 {
-    qint64 agora = QDateTime::currentMSecsSinceEpoch();
+    const qint64 agora = QDateTime::currentMSecsSinceEpoch();
+    const qint64 inicioJanela = agora - static_cast<qint64>(JANELA_GRAFICO_SEGUNDOS) * 1000LL;
 
-    qreal estadoAtual = m_bombaLigada ? 1.0 : 0.0;
-
-    if (!m_estadoGraficoInicializado) {
-
-        m_serieBomba->append(agora, estadoAtual);
-
-        m_estadoGraficoInicializado = true;
-
-    } else {
-
-        qreal estadoAnterior = m_serieBomba->at(
-                                                   m_serieBomba->count() - 1
-                                                   ).y();
-
-        m_serieBomba->append(m_ultimoTempoGrafico, estadoAnterior);
-
-        m_serieBomba->append(agora, estadoAtual);
+    // Remove transições muito antigas, preservando sempre a última anterior ao início da janela
+    while (m_historicoBomba.size() > 1 && m_historicoBomba.at(1).first <= inicioJanela) {
+        m_historicoBomba.removeFirst();
     }
 
-        m_ultimoTempoGrafico = agora;
+    QList<QPointF> pontos;
+    if (!m_historicoBomba.isEmpty()) {
+        int estadoCorrente = m_historicoBomba.first().second;
+        pontos.append(QPointF(inicioJanela, estadoCorrente));
 
-    qDebug() << "Quantidade de pontos:"
-             << m_serieBomba->count();
-
-    qDebug() << "Estado atual:"
-             << estadoAtual;
-
-        QDateTime fim = QDateTime::fromMSecsSinceEpoch(agora);
-
-        m_eixoTempo->setRange(
-            fim.addSecs(-300),
-            fim
-            );
-        // Gera uma nova imagem do gráfico
-        QImage imagemGrafico(
-            800,
-            350,
-            QImage::Format_RGBA8888
-            );
-
-        imagemGrafico.fill(QColor(15, 35, 28));
-
-        m_visualizadorGrafico->resize(800, 350);
-        m_visualizadorGrafico->ensurePolished();
-
-        QPainter painterGrafico(&imagemGrafico);
-
-        m_graficoBomba->resize(800, 350);
-
-        m_visualizadorGrafico->scene()->render(
-            &painterGrafico,
-            QRectF(0, 0, 800, 350),
-            m_visualizadorGrafico->scene()->sceneRect()
-            );
-
-        painterGrafico.end();
-
-        // Salva com nome exclusivo para evitar cache
-        QString caminhoGrafico =
-            QCoreApplication::applicationDirPath()
-            + QString("/grafico_bomba_%1.png")
-                  .arg(++m_contadorImagens);
-
-        if (!imagemGrafico.save(caminhoGrafico)) {
-            qWarning() << "Erro ao salvar imagem do gráfico";
-            return;
+        for (const auto &evento : m_historicoBomba) {
+            if (evento.first > inicioJanela && evento.first <= agora) {
+                // Degrau quadrado exato: prolonga estado anterior até o instante da troca
+                pontos.append(QPointF(evento.first, estadoCorrente));
+                estadoCorrente = evento.second;
+                pontos.append(QPointF(evento.first, estadoCorrente));
+            }
         }
 
-        qDebug() << "Imagem do gráfico salva em:" << caminhoGrafico;
-        qDebug() << "Dimensões:" << imagemGrafico.size();
-        qDebug() << "Tamanho do widget:" << m_visualizadorGrafico->size();
+        // Prolonga o estado atual até a borda direita ("agora")
+        pontos.append(QPointF(agora, estadoCorrente));
+    }
 
-        // Atualiza a textura no cenário 3D
-        m_texturaGraficoBomba->setSource(
-            QUrl::fromLocalFile(caminhoGrafico)
-            );
+    m_serieBomba->replace(pontos);
+
+    const QDateTime fim = QDateTime::fromMSecsSinceEpoch(agora);
+    m_eixoTempo->setRange(fim.addSecs(-JANELA_GRAFICO_SEGUNDOS), fim);
+
+    renderizarGraficoBomba();
 }
 
-
-
-void MainWindow::atualizarPainelPlantio(){
-
-    QString dataPlantio = "Nao iniciado";
+void MainWindow::atualizarPainelPlantio()
+{
+    QString plantaNome = "Nenhuma";
+    QString dataPlantio = "Não iniciado";
     QString diasCultivo = "0";
-    QString faseCultivo = "Nao iniciada";
+    QString faseCultivo = "Não iniciada";
     QString statusCultivo = "Aguardando plantio";
 
     if (m_plantaRepository != nullptr) {
-
         Cultivo cultivo;
         bool sucesso = false;
-
-        bool encontrado =
-            m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
-
-
-
-        bool sucessoHistorico = false;
-        if(sucesso && encontrado){
-            QList<HistoricoFase> historico = m_plantaRepository->listarHistoricoFases(cultivo.id, sucessoHistorico);
-
-        if (sucessoHistorico) {
-
-            qDebug() << "Histórico do cultivo:";
-
-            for (const HistoricoFase &fase : historico) {
-
-                qDebug() << "Fase:" << fase.nomeFase;
-                qDebug() << "Data início:" << fase.dataInicio;
-                qDebug() << "Data fim:" << fase.dataFim;
-                qDebug() << "Observação:" << fase.observacao;
-            }
-
-        } else {
-
-            qDebug() << "Não foi possível carregar o histórico.";
-        }
-        }
-
-
-        if (sucesso && encontrado) {
-
-            qDebug() << "ID da fase atual:" << cultivo.faseAtualId;
-
-            ParametrosFase parametros;
-            bool consultaSucesso = false;
-
-            bool parametrosEncontrados =
-                m_plantaRepository->obterParametrosFase(
-                    cultivo.faseAtualId,
-                    parametros,
-                    consultaSucesso
-                    );
-
-            if (parametrosEncontrados) {
-
-                qDebug() << "Parâmetros encontrados:";
-                qDebug() << "Temperatura ideal:"
-                         << parametros.temperaturaIdeal;
-
-                qDebug() << "Umidade do ar ideal:"
-                         << parametros.umidadeArIdeal;
-
-                qDebug() << "Umidade do solo ideal:"
-                         << parametros.umidadeSoloIdeal;
-
-            } else if (consultaSucesso) {
-
-                qDebug() << "Consulta realizada, mas os parâmetros ainda não estão preenchidos.";
-
-            } else {
-
-                qDebug() << "Erro ao consultar parâmetros da fase.";
-            }
-        }
+        const bool encontrado = m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
 
         if (!sucesso) {
-
             statusCultivo = "Erro ao consultar banco";
-
         } else if (encontrado) {
-
+            plantaNome = cultivo.plantaNome.isEmpty() ? "Sem nome" : cultivo.plantaNome;
             dataPlantio = cultivo.dataInicio;
 
-            QDate dataInicio =
-                QDate::fromString(cultivo.dataInicio, "yyyy-MM-dd");
-
+            const QDate dataInicio = QDate::fromString(cultivo.dataInicio, "yyyy-MM-dd");
             if (dataInicio.isValid()) {
-
-                int dias = dataInicio.daysTo(QDate::currentDate());
-
+                const int dias = qMax(0, static_cast<int>(dataInicio.daysTo(QDate::currentDate())));
                 diasCultivo = QString::number(dias);
-
             } else {
-
-                diasCultivo = "Data invalida";
+                diasCultivo = "Data inválida";
             }
 
-            faseCultivo = cultivo.faseAtual.isEmpty()
-                              ? "Nao definida"
-                              : cultivo.faseAtual;
-
+            faseCultivo = cultivo.faseAtual.isEmpty() ? "Não definida" : cultivo.faseAtual;
             statusCultivo = cultivo.status;
         }
     }
 
-    QImage image(700, 500, QImage::Format_RGBA8888);
+    QImage image(512, 338, QImage::Format_RGBA8888);
     image.fill(QColor(15, 35, 28, 255));
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
 
-    painter.setPen(QColor(255, 255, 255, 100));
+    painter.setPen(QPen(QColor(255, 255, 255, 110), 2));
     painter.setBrush(QColor(15, 35, 28, 255));
-    painter.drawRoundedRect(5, 5, 690, 490, 25, 25);
+    painter.drawRoundedRect(3, 3, 506, 332, 16, 16);
 
     painter.setPen(Qt::white);
+    painter.setFont(QFont("Arial", 19, QFont::Bold));
+    painter.drawText(22, 44, "CONTROLE DO CULTIVO");
 
-    painter.setFont(QFont("Arial", 30, QFont::Bold));
-    painter.drawText(30, 65, "CONTROLE DO CULTIVO");
+    painter.setPen(QColor(255, 255, 255, 50));
+    painter.drawLine(22, 58, 490, 58);
 
-    painter.setFont(QFont("Arial", 23));
-    painter.drawText(30, 155, "Data do plantio: " + dataPlantio);
-    painter.drawText(30, 235, "Dias de cultivo: " + diasCultivo);
-    painter.drawText(30, 315, "Fase: " + faseCultivo);
-    painter.drawText(30, 395, "Status: " + statusCultivo);
+    painter.setPen(Qt::white);
+    painter.setFont(QFont("Arial", 15));
+    painter.drawText(22, 102, "Planta: " + plantaNome);
+    painter.drawText(22, 150, "Data do plantio: " + dataPlantio);
+    painter.drawText(22, 198, "Dias de cultivo: " + diasCultivo);
+    painter.drawText(22, 246, "Fase: " + faseCultivo);
+
+    const QColor corStatus = (statusCultivo == "ATIVO")
+                                 ? QColor(100, 230, 155)
+                                 : QColor(230, 230, 230);
+    painter.setPen(corStatus);
+    painter.setFont(QFont("Arial", 15, QFont::Bold));
+    painter.drawText(22, 294, "Status: " + statusCultivo);
 
     painter.end();
 
-    QString caminho = QCoreApplication::applicationDirPath()
-                      + QString("/painel_plantio_%1.png").arg(++m_contadorImagens);
-
-    if (!image.save(caminho)) {
-        qWarning() << "Erro ao salvar painel de cultivo.";
-        return;
-    }
-
-    if (m_texturaPainelPlantio) {
-        m_texturaPainelPlantio->setSource(
-            QUrl::fromLocalFile(caminho)
-            );
-    }
-
+    atualizarTexturaComImagem(m_texturaPainelPlantio, "painel_plantio", image);
 }
-
 
 void MainWindow::atualizarCard(
     Qt3DRender::QTextureLoader *textura,
+    const QString &chave,
     const QString &titulo,
     const QString &valor,
-    const QString &unidade)
+    const QString &subtitulo,
+    const QColor &corValor)
 {
-    if (textura == nullptr) {
+    if (!textura) {
         qWarning() << "Textura não encontrada:" << titulo;
         return;
     }
 
-    // Cria uma nova imagem para o indicador
-    QImage imagem(512, 200, QImage::Format_RGBA8888);
+    // Evita redesenhar e recarregar textura na GPU quando o valor recebido é idêntico ao anterior
+    const QString assinatura = titulo + "|" + valor + "|" + subtitulo + "|" + corValor.name();
+    if (m_ultimosValoresCard.value(chave) == assinatura) {
+        return;
+    }
+    m_ultimosValoresCard.insert(chave, assinatura);
 
+    QImage imagem(384, 138, QImage::Format_RGB32);
     imagem.fill(QColor(15, 35, 28, 255));
 
     QPainter painter(&imagem);
-
     painter.setRenderHint(QPainter::Antialiasing);
 
     painter.setBrush(QColor(15, 35, 28, 255));
-    painter.setPen(QColor(255, 255, 255, 100));
+    painter.setPen(QPen(QColor(255, 255, 255, 110), 2));
+    painter.drawRoundedRect(3, 3, 378, 132, 15, 15);
 
-    painter.drawRoundedRect(5, 5, 502, 190, 25, 25);
+    painter.setPen(QColor(215, 230, 222));
+    painter.setFont(QFont("Arial", 14, QFont::Bold));
+    painter.drawText(18, 38, titulo);
 
-    // Título
-    painter.setPen(Qt::white);
-    painter.setFont(QFont("Arial", 22, QFont::Bold));
+    painter.setPen(corValor);
+    painter.setFont(QFont("Arial", 28, QFont::Bold));
+    painter.drawText(18, 92, valor);
 
-    painter.drawText(25, 65, titulo);
-
-    // Valor recebido pelo MQTT
-    painter.setFont(QFont("Arial", 48, QFont::Bold));
-
-    painter.drawText(
-        25,
-        140,
-        valor + unidade
-        );
+    if (!subtitulo.isEmpty()) {
+        painter.setPen(QColor(200, 225, 212));
+        painter.setFont(QFont("Arial", 11, QFont::Bold));
+        painter.drawText(18, 120, subtitulo);
+    }
 
     painter.end();
 
-    // Salva com nome exclusivo para evitar cache da textura
-    QString caminho =
-        QCoreApplication::applicationDirPath()
-        + QString("/indicador_atualizado_%1.png")
-              .arg(++m_contadorImagens);
-
-    if (!imagem.save(caminho)) {
-        qWarning() << "Não foi possível salvar:" << caminho;
-        return;
-    }
-
-    // Atualiza a textura do card 3D
-    textura->setSource(QUrl::fromLocalFile(caminho));
-
-    qDebug() << "Indicador atualizado:" << titulo
-             << valor + unidade;
+    atualizarTexturaComImagem(textura, chave, imagem);
 }
 
-void MainWindow::plantaSelecionada(int indice)
+void MainWindow::publicarCultivoAtivo(const Cultivo &cultivo)
 {
-    if (indice <= 0) {
-        qDebug() << "Nenhuma semente selecionada.";
+    if (!m_mqttClient || !m_mqttClient->estaConectado()) {
         return;
     }
 
-    int plantaId = m_seletorPlanta->itemData(indice).toInt();
+    QJsonObject mensagem;
+    mensagem["cultivo_id"] = cultivo.id;
+    mensagem["fase_id"] = cultivo.faseAtualId;
 
-    QString nomePlanta = m_seletorPlanta->itemText(indice);
+    const QString mensagemJson =
+        QString::fromUtf8(QJsonDocument(mensagem).toJson(QJsonDocument::Compact));
 
-    m_plantaSelecionadaId = plantaId;
-    m_nomePlantaSelecionada = nomePlanta;
-
-    qDebug() << "Semente selecionada:";
-    qDebug() << "ID:" << plantaId;
-    qDebug() << "Nome:" << nomePlanta;
+    // Publica como retido (true) para que o ESP32 sempre receba o estado atual ao reconectar
+    m_mqttClient->publicar("smartplanter/cultivo/fase", mensagemJson, true);
 }
 
+void MainWindow::sincronizarCultivoAtivoComEsp32()
+{
+    if (!m_plantaRepository || !m_mqttClient || !m_mqttClient->estaConectado()) {
+        return;
+    }
 
+    Cultivo cultivo;
+    bool sucesso = false;
+    const bool encontrado = m_plantaRepository->obterCultivoAtivo(cultivo, sucesso);
+
+    if (!sucesso) {
+        return;
+    }
+
+    if (encontrado) {
+        publicarCultivoAtivo(cultivo);
+    } else {
+        QJsonObject semCultivo;
+        semCultivo["cultivo_id"] = 0;
+        semCultivo["fase_id"] = 0;
+        const QString json =
+            QString::fromUtf8(QJsonDocument(semCultivo).toJson(QJsonDocument::Compact));
+        m_mqttClient->publicar("smartplanter/cultivo/fase", json, true);
+    }
+}
 
 void MainWindow::iniciarNovoCultivo()
 {
@@ -1522,75 +850,43 @@ void MainWindow::iniciarNovoCultivo()
         return;
     }
 
-    if (m_plantaRepository == nullptr) {
-        qWarning() << "Repositório de plantas indisponível.";
+    if (!m_plantaRepository) {
+        QMessageBox::warning(this, "Erro", "Banco de dados indisponível.");
         return;
     }
 
     bool confirmado = false;
-
-    QString identificacaoVaso = QInputDialog::getText(
+    const QString identificacaoVaso = QInputDialog::getText(
         this,
         "Iniciar cultivo",
         "Identificação do vaso:",
         QLineEdit::Normal,
         "Vaso 01",
-        &confirmado
-        );
+        &confirmado);
 
     if (!confirmado || identificacaoVaso.trimmed().isEmpty()) {
         return;
     }
 
-    QString dataInicio = QDate::currentDate().toString("yyyy-MM-dd");
+    const QString dataInicio = QDate::currentDate().toString("yyyy-MM-dd");
 
-    bool sucesso = m_plantaRepository->iniciarCultivo(
+    const bool sucesso = m_plantaRepository->iniciarCultivo(
         m_plantaSelecionadaId,
         identificacaoVaso.trimmed(),
-        dataInicio
-        );
+        dataInicio);
 
     if (!sucesso) {
         QMessageBox::warning(
             this,
             "Erro",
-            "Não foi possível iniciar o cultivo."
-            );
+            "Não foi possível iniciar o cultivo.\nVerifique se a fase 'Germinação' está cadastrada para esta planta.");
         return;
     }
 
     Cultivo cultivo;
     bool consultaSucesso = false;
-
-    bool cultivoEncontrado =
-        m_plantaRepository->obterCultivoAtivo(
-            cultivo,
-            consultaSucesso
-            );
-
-    if (consultaSucesso && cultivoEncontrado) {
-
-        QJsonObject mensagem;
-
-        mensagem["cultivo_id"] = cultivo.id;
-        mensagem["fase_id"] = cultivo.faseAtualId;
-
-        QJsonDocument documento(mensagem);
-
-        QString mensagemJson =
-            QString::fromUtf8(
-                documento.toJson(QJsonDocument::Compact)
-                );
-
-        bool publicado = m_mqttClient->publicar(
-            "smartplanter/cultivo/fase",
-            mensagemJson
-            );
-
-        if (publicado) {
-            qDebug() << "Fase inicial enviada ao ESP32:"
-                     << mensagemJson;
-        }
+    if (m_plantaRepository->obterCultivoAtivo(cultivo, consultaSucesso) && consultaSucesso) {
+        publicarCultivoAtivo(cultivo);
     }
 
     atualizarPainelPlantio();
@@ -1598,7 +894,6 @@ void MainWindow::iniciarNovoCultivo()
     QMessageBox::information(
         this,
         "Cultivo iniciado",
-        "O cultivo de " + m_nomePlantaSelecionada +
-            " foi iniciado com sucesso!"
-        );
+        "O cultivo de " + m_nomePlantaSelecionada
+            + " foi iniciado na fase Germinação!");
 }

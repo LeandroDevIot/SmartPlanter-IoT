@@ -12,6 +12,11 @@ QList<Planta> PlantaRepository::listarTodas(bool &sucesso)
     QList<Planta> plantas;
     sucesso = false;
 
+    if (!m_bancoDados.isOpen()) {
+        qWarning() << "Banco de dados não está aberto ao listar plantas.";
+        return plantas;
+    }
+
     QSqlQuery consulta(m_bancoDados);
 
     if(!consulta.exec("SELECT id, nome, nome_cientifico FROM plantas")){
@@ -35,6 +40,11 @@ bool PlantaRepository::obterCultivoAtivo(Cultivo &cultivo, bool &sucesso)
 {
     sucesso = false;
 
+    if (!m_bancoDados.isOpen()) {
+        qWarning() << "Banco de dados não está aberto ao consultar cultivo ativo.";
+        return false;
+    }
+
     QSqlQuery consulta(m_bancoDados);
 
     QString sql = R"(
@@ -51,7 +61,7 @@ bool PlantaRepository::obterCultivoAtivo(Cultivo &cultivo, bool &sucesso)
         LEFT JOIN fases_planta f
             ON f.id = c.fase_atual_id
         WHERE c.status = 'ATIVO'
-        ORDER BY c.data_inicio DESC
+        ORDER BY c.data_inicio DESC, c.id DESC
         LIMIT 1
     )";
 
@@ -121,6 +131,31 @@ bool PlantaRepository::iniciarCultivo(
     }
 
     int faseInicialId = consultaFase.value("id").toInt();
+
+    // 1.1. Encerra histórico aberto e cultivos ativos anteriores para evitar duplicidade
+    QSqlQuery encerrarHistorico(m_bancoDados);
+    encerrarHistorico.prepare(R"(
+        UPDATE historico_fases_cultivo
+        SET data_fim = :data_fim
+        WHERE data_fim IS NULL
+          AND cultivo_id IN (SELECT id FROM cultivos WHERE status = 'ATIVO')
+    )");
+    encerrarHistorico.bindValue(":data_fim", dataInicio);
+
+    if (!encerrarHistorico.exec()) {
+        qWarning() << "Erro ao encerrar histórico anterior:"
+                   << encerrarHistorico.lastError().text();
+        m_bancoDados.rollback();
+        return false;
+    }
+
+    QSqlQuery encerrarCultivos(m_bancoDados);
+    if (!encerrarCultivos.exec("UPDATE cultivos SET status = 'ENCERRADO' WHERE status = 'ATIVO'")) {
+        qWarning() << "Erro ao encerrar cultivos ativos anteriores:"
+                   << encerrarCultivos.lastError().text();
+        m_bancoDados.rollback();
+        return false;
+    }
 
     // 2. Insere o cultivo
     QSqlQuery consulta(m_bancoDados);
@@ -218,6 +253,11 @@ QList<HistoricoFase> PlantaRepository::listarHistoricoFases(
 
     sucesso = false;
 
+    if (!m_bancoDados.isOpen()) {
+        qWarning() << "Banco de dados não está aberto ao listar histórico.";
+        return historico;
+    }
+
     QSqlQuery consulta(m_bancoDados);
 
     consulta.prepare(R"(
@@ -272,6 +312,11 @@ bool PlantaRepository::obterParametrosFase(
 {
     sucesso = false;
     parametros.dadosValidos = false;
+
+    if (!m_bancoDados.isOpen()) {
+        qWarning() << "Banco de dados não está aberto ao consultar parâmetros da fase.";
+        return false;
+    }
 
     QSqlQuery query(m_bancoDados);
 

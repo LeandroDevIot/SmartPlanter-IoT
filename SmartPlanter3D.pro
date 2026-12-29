@@ -1,4 +1,4 @@
-QT += widgets 3dcore 3drender 3dinput 3dextras mqtt charts sql
+QT += widgets 3dcore 3drender 3dinput 3dlogic 3dextras mqtt charts sql
 
 CONFIG += c++17
 

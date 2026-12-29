@@ -2,7 +2,10 @@
 
 #include <QWidget>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QFile>
+#include <QVector>
 #include <QDebug>
 #include <QUrl>
 #include <QColor>
@@ -77,10 +80,21 @@ MainWindow::MainWindow(QWidget *parent)
     m_container3D = QWidget::createWindowContainer(m_view, this);
     setCentralWidget(m_container3D);
 
-    // 4. Câmera
+    // 4. Câmera adaptativa (ajusta proporção e distância para monitores 16:9 e display 3.5" 480x320)
     Qt3DRender::QCamera *camera = m_view->camera();
-    camera->lens()->setPerspectiveProjection(45.0f, 16.0f / 9.0f, 0.1f, 100.0f);
-    camera->setPosition(QVector3D(0.0f, 2.2f, 7.5f));
+    float aspectRatio = 16.0f / 9.0f;
+    float cameraZ = 7.5f;
+    if (QScreen *tela = QGuiApplication::primaryScreen()) {
+        const QSize tam = tela->geometry().size();
+        if (tam.width() > 0 && tam.height() > 0) {
+            aspectRatio = static_cast<float>(tam.width()) / static_cast<float>(tam.height());
+            if (aspectRatio < 1.6f) {
+                cameraZ = 8.5f; // Afasta levemente em telas 3:2 (480x320) ou 4:3 para manter margens laterais
+            }
+        }
+    }
+    camera->lens()->setPerspectiveProjection(45.0f, aspectRatio, 0.1f, 100.0f);
+    camera->setPosition(QVector3D(0.0f, 2.2f, cameraZ));
     camera->setViewCenter(QVector3D(0.0f, 0.4f, 0.0f));
 
     // 5. Raiz da cena 3D
@@ -657,7 +671,7 @@ void MainWindow::atualizarGraficoBomba()
         m_historicoBomba.removeFirst();
     }
 
-    QList<QPointF> pontos;
+    QVector<QPointF> pontos;
     if (!m_historicoBomba.isEmpty()) {
         int estadoCorrente = m_historicoBomba.first().second;
         pontos.append(QPointF(inicioJanela, estadoCorrente));

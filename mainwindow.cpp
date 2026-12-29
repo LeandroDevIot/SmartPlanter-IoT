@@ -90,7 +90,7 @@ MainWindow::MainWindow(QWidget *parent)
             aspectRatio = static_cast<float>(tam.width()) / static_cast<float>(tam.height());
             m_telaCompacta = (tam.width() <= 800 || tam.height() <= 480);
             if (m_telaCompacta) {
-                cameraZ = 7.35f; // Enquadramento mais próximo para máxima legibilidade na tela 3.5"
+                cameraZ = 7.15f; // Enquadramento próximo para máxima legibilidade na tela 3.5"
             } else if (aspectRatio < 1.6f) {
                 cameraZ = 8.4f;
             }
@@ -109,14 +109,14 @@ MainWindow::MainWindow(QWidget *parent)
     // =====================================================
     // LAYOUT SIMÉTRICO (ADAPTADO PARA MONITOR 16:9 OU DISPLAY 3.5" 480x320)
     // =====================================================
-    const float colEsqX   = m_telaCompacta ? -2.28f : -2.85f;
-    const float colDirX   = m_telaCompacta ?  2.42f :  3.10f;
-    const float largEsq   = m_telaCompacta ?  2.60f :  2.50f;
-    const float altGraf   = m_telaCompacta ?  1.32f :  1.20f;
-    const float altCult   = m_telaCompacta ?  1.80f :  1.65f;
-    const float largCard  = m_telaCompacta ?  2.25f :  2.00f;
-    const float altCard   = m_telaCompacta ?  0.80f :  0.72f;
-    const float largBotao = m_telaCompacta ?  3.15f :  2.80f;
+    const float colEsqX   = m_telaCompacta ? -2.42f : -2.85f;
+    const float colDirX   = m_telaCompacta ?  2.68f :  3.10f;
+    const float largEsq   = m_telaCompacta ?  3.05f :  2.50f;
+    const float altGraf   = m_telaCompacta ?  1.55f :  1.20f;
+    const float altCult   = m_telaCompacta ?  2.00f :  1.65f;
+    const float largCard  = m_telaCompacta ?  2.40f :  2.00f;
+    const float altCard   = m_telaCompacta ?  0.86f :  0.72f;
+    const float largBotao = m_telaCompacta ?  3.20f :  2.80f;
     const float altBotao  = m_telaCompacta ?  0.68f :  0.58f;
 
     // Coluna Esquerda - Gráfico de Irrigação
@@ -124,7 +124,7 @@ MainWindow::MainWindow(QWidget *parent)
         rootEntity,
         largEsq,
         altGraf,
-        QVector3D(colEsqX, m_telaCompacta ? 1.52f : 1.45f, 0.0f),
+        QVector3D(colEsqX, m_telaCompacta ? 1.56f : 1.45f, 0.0f),
         &m_texturaGraficoBomba);
 
     // Coluna Esquerda - Painel Controle do Cultivo
@@ -132,7 +132,7 @@ MainWindow::MainWindow(QWidget *parent)
         rootEntity,
         largEsq,
         altCult,
-        QVector3D(colEsqX, m_telaCompacta ? -0.32f : -0.35f, 0.0f),
+        QVector3D(colEsqX, m_telaCompacta ? -0.36f : -0.35f, 0.0f),
         &m_texturaPainelPlantio);
 
     // Coluna Direita - 4 Indicadores alinhados
@@ -140,14 +140,14 @@ MainWindow::MainWindow(QWidget *parent)
         rootEntity,
         largCard,
         altCard,
-        QVector3D(colDirX, m_telaCompacta ? 1.74f : 1.65f, 0.0f),
+        QVector3D(colDirX, m_telaCompacta ? 1.82f : 1.65f, 0.0f),
         &m_texturaTemperatura);
 
     criarPlanoTexturizado(
         rootEntity,
         largCard,
         altCard,
-        QVector3D(colDirX, m_telaCompacta ? 0.82f : 0.75f, 0.0f),
+        QVector3D(colDirX, m_telaCompacta ? 0.86f : 0.75f, 0.0f),
         &m_texturaUmidadeAr);
 
     criarPlanoTexturizado(
@@ -161,7 +161,7 @@ MainWindow::MainWindow(QWidget *parent)
         rootEntity,
         largCard,
         altCard,
-        QVector3D(colDirX, m_telaCompacta ? -1.02f : -1.05f, 0.0f),
+        QVector3D(colDirX, m_telaCompacta ? -1.06f : -1.05f, 0.0f),
         &m_texturaCooler);
 
     // Texturas iniciais (aguardando leitura real do ESP32)
@@ -212,7 +212,11 @@ MainWindow::MainWindow(QWidget *parent)
     // =====================================================
     auto *conjuntoEntity = new Qt3DCore::QEntity(rootEntity);
     m_modeloTransform = new Qt3DCore::QTransform();
-    m_modeloTransform->setScale(0.55f);
+    const float escalaVaso = m_telaCompacta ? 0.45f : 0.55f;
+    m_modeloTransform->setScale(escalaVaso);
+    if (m_telaCompacta) {
+        m_modeloTransform->setTranslation(QVector3D(0.28f, 0.05f, 0.0f));
+    }
     m_modeloTransform->setRotation(QQuaternion::fromEulerAngles(12.0f, 0.0f, 0.0f));
     conjuntoEntity->addComponent(m_modeloTransform);
 
@@ -231,14 +235,14 @@ MainWindow::MainWindow(QWidget *parent)
 
     const QString appDir = QCoreApplication::applicationDirPath();
 
-    auto carregarMalha = [this, &appDir](const QString &nomeArquivo) -> Qt3DRender::QMesh * {
+    auto carregarMalha = [this, &appDir, escalaVaso](const QString &nomeArquivo) -> Qt3DRender::QMesh * {
         auto *mesh = new Qt3DRender::QMesh();
 
         connect(mesh, &Qt3DRender::QMesh::statusChanged, this,
-                [this, nomeArquivo](Qt3DRender::QMesh::Status status) {
+                [this, nomeArquivo, escalaVaso](Qt3DRender::QMesh::Status status) {
                     if (status == Qt3DRender::QMesh::Ready) {
-                        m_modeloTransform->setScale(0.5501f);
-                        m_modeloTransform->setScale(0.55f);
+                        m_modeloTransform->setScale(escalaVaso + 0.0001f);
+                        m_modeloTransform->setScale(escalaVaso);
                     } else if (status == Qt3DRender::QMesh::Error) {
                         qWarning() << "Falha ao carregar malha 3D:" << nomeArquivo;
                     }
@@ -502,18 +506,18 @@ void MainWindow::carregarPlantas()
 void MainWindow::configurarGraficoBomba()
 {
     m_graficoBomba = new QChart();
-    m_graficoBomba->setTitle("IRRIGAÇÃO (BOMBA)");
+    m_graficoBomba->setTitle(m_telaCompacta ? "IRRIGAÇÃO" : "IRRIGAÇÃO (BOMBA)");
     m_graficoBomba->legend()->hide();
     m_graficoBomba->setAnimationOptions(QChart::NoAnimation);
     m_graficoBomba->setBackgroundBrush(QColor(15, 35, 28));
     m_graficoBomba->setBackgroundPen(Qt::NoPen);
     m_graficoBomba->setTitleBrush(Qt::white);
-    m_graficoBomba->setTitleFont(QFont("Arial", m_telaCompacta ? 17 : 13, QFont::Bold));
-    m_graficoBomba->setMargins(QMargins(8, 6, 12, 6));
+    m_graficoBomba->setTitleFont(QFont("Arial", m_telaCompacta ? 22 : 13, QFont::Bold));
+    m_graficoBomba->setMargins(QMargins(6, 4, 10, 4));
 
     m_serieBomba = new QLineSeries();
     QPen penSerie(QColor(80, 225, 145));
-    penSerie.setWidth(m_telaCompacta ? 4 : 2);
+    penSerie.setWidth(m_telaCompacta ? 5 : 2);
     m_serieBomba->setPen(penSerie);
     m_graficoBomba->addSeries(m_serieBomba);
 
@@ -522,16 +526,16 @@ void MainWindow::configurarGraficoBomba()
     m_eixoEstado->setTickCount(2);
     m_eixoEstado->setLabelFormat("%d");
     m_eixoEstado->setLabelsColor(Qt::white);
-    m_eixoEstado->setLabelsFont(QFont("Arial", m_telaCompacta ? 13 : 9, QFont::Bold));
+    m_eixoEstado->setLabelsFont(QFont("Arial", m_telaCompacta ? 16 : 9, QFont::Bold));
     m_eixoEstado->setGridLineColor(QColor(255, 255, 255, 45));
     m_graficoBomba->addAxis(m_eixoEstado, Qt::AlignLeft);
     m_serieBomba->attachAxis(m_eixoEstado);
 
     m_eixoTempo = new QDateTimeAxis();
     m_eixoTempo->setFormat(m_telaCompacta ? "HH:mm" : "HH:mm:ss");
-    m_eixoTempo->setTickCount(4);
+    m_eixoTempo->setTickCount(m_telaCompacta ? 3 : 4);
     m_eixoTempo->setLabelsColor(Qt::white);
-    m_eixoTempo->setLabelsFont(QFont("Arial", m_telaCompacta ? 12 : 8, QFont::Bold));
+    m_eixoTempo->setLabelsFont(QFont("Arial", m_telaCompacta ? 15 : 8, QFont::Bold));
     m_eixoTempo->setGridLineColor(QColor(255, 255, 255, 45));
 
     const QDateTime agora = QDateTime::currentDateTime();
@@ -748,25 +752,25 @@ void MainWindow::atualizarPainelPlantio()
     painter.drawRoundedRect(3, 3, 506, 332, 16, 16);
 
     painter.setPen(Qt::white);
-    painter.setFont(QFont("Arial", m_telaCompacta ? 24 : 19, QFont::Bold));
-    painter.drawText(22, 46, "CONTROLE DO CULTIVO");
+    painter.setFont(QFont("Arial", m_telaCompacta ? 29 : 19, QFont::Bold));
+    painter.drawText(18, m_telaCompacta ? 46 : 44, m_telaCompacta ? "CONTROLE CULTIVO" : "CONTROLE DO CULTIVO");
 
-    painter.setPen(QColor(255, 255, 255, 50));
-    painter.drawLine(22, 60, 490, 60);
+    painter.setPen(QColor(255, 255, 255, 60));
+    painter.drawLine(18, 58, 494, 58);
 
     painter.setPen(Qt::white);
-    painter.setFont(QFont("Arial", m_telaCompacta ? 21 : 15, m_telaCompacta ? QFont::Bold : QFont::Normal));
-    painter.drawText(22, 106, "Planta: " + plantaNome);
-    painter.drawText(22, 156, (m_telaCompacta ? "Plantio: " : "Data do plantio: ") + dataPlantio);
-    painter.drawText(22, 206, (m_telaCompacta ? "Dias: " : "Dias de cultivo: ") + diasCultivo);
-    painter.drawText(22, 256, "Fase: " + faseCultivo);
+    painter.setFont(QFont("Arial", m_telaCompacta ? 26 : 15, m_telaCompacta ? QFont::Bold : QFont::Normal));
+    painter.drawText(18, 108, "Planta: " + plantaNome);
+    painter.drawText(18, 158, (m_telaCompacta ? "Plantio: " : "Data do plantio: ") + dataPlantio);
+    painter.drawText(18, 208, (m_telaCompacta ? "Dias: " : "Dias de cultivo: ") + diasCultivo);
+    painter.drawText(18, 258, "Fase: " + faseCultivo);
 
     const QColor corStatus = (statusCultivo == "ATIVO")
                                  ? QColor(100, 230, 155)
                                  : QColor(230, 230, 230);
     painter.setPen(corStatus);
-    painter.setFont(QFont("Arial", m_telaCompacta ? 21 : 15, QFont::Bold));
-    painter.drawText(22, 306, "Status: " + statusCultivo);
+    painter.setFont(QFont("Arial", m_telaCompacta ? 26 : 15, QFont::Bold));
+    painter.drawText(18, 308, "Status: " + statusCultivo);
 
     painter.end();
 
@@ -804,17 +808,17 @@ void MainWindow::atualizarCard(
     painter.drawRoundedRect(3, 3, 378, 132, 15, 15);
 
     painter.setPen(QColor(215, 230, 222));
-    painter.setFont(QFont("Arial", m_telaCompacta ? 18 : 14, QFont::Bold));
-    painter.drawText(16, m_telaCompacta ? 36 : 38, titulo);
+    painter.setFont(QFont("Arial", m_telaCompacta ? 20 : 14, QFont::Bold));
+    painter.drawText(14, m_telaCompacta ? 33 : 38, titulo);
 
     painter.setPen(corValor);
     painter.setFont(QFont("Arial", m_telaCompacta ? 38 : 28, QFont::Bold));
-    painter.drawText(16, m_telaCompacta ? 94 : 92, valor);
+    painter.drawText(14, m_telaCompacta ? 86 : 92, valor);
 
     if (!subtitulo.isEmpty()) {
         painter.setPen(QColor(200, 225, 212));
-        painter.setFont(QFont("Arial", m_telaCompacta ? 15 : 11, QFont::Bold));
-        painter.drawText(16, m_telaCompacta ? 124 : 120, subtitulo);
+        painter.setFont(QFont("Arial", m_telaCompacta ? 22 : 11, QFont::Bold));
+        painter.drawText(14, m_telaCompacta ? 124 : 120, subtitulo);
     }
 
     painter.end();

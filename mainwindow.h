@@ -106,6 +106,7 @@ private:
 
     bool m_bombaLigada = false;
     bool m_estadoGraficoInicializado = false;
+    bool m_telaCompacta = false;
 
     // Cena 3D
     Qt3DExtras::Qt3DWindow *m_view = nullptr;

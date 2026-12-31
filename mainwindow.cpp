@@ -59,6 +59,7 @@ MainWindow::MainWindow(QWidget *parent)
         qWarning() << "Aplicação iniciou sem conexão com o banco.";
     } else {
         m_plantaRepository = new PlantaRepository(m_bancoDados);
+        m_plantaRepository->inicializarTabelaHistoricoBomba();
         carregarPlantas();
     }
 
@@ -169,6 +170,7 @@ MainWindow::MainWindow(QWidget *parent)
     atualizarCard(m_texturaUmidadeAr, "umidade_ar", "UMIDADE DO AR", "--");
     atualizarCard(m_texturaUmidadeSolo, "umidade_solo", "UMIDADE DO SOLO", "--");
     atualizarCard(m_texturaCooler, "cooler", "COOLER", "DESLIGADO", "", QColor(180, 200, 190));
+    carregarHistoricoBombaSalvo();
     renderizarGraficoBomba();
 
     // =====================================================
@@ -561,6 +563,28 @@ void MainWindow::configurarGraficoBomba()
     m_timerGrafico->start();
 }
 
+void MainWindow::carregarHistoricoBombaSalvo()
+{
+    if (!m_plantaRepository) {
+        return;
+    }
+
+    const qint64 agora = QDateTime::currentMSecsSinceEpoch();
+    const qint64 inicioJanela = agora - static_cast<qint64>(JANELA_GRAFICO_SEGUNDOS) * 1000LL;
+
+    bool sucesso = false;
+    const QList<QPair<qint64, int>> eventos =
+        m_plantaRepository->carregarHistoricoBomba(inicioJanela, sucesso);
+
+    if (sucesso && !eventos.isEmpty()) {
+        m_historicoBomba = eventos;
+        m_bombaLigada = (m_historicoBomba.last().second != 0);
+        m_estadoGraficoInicializado = true;
+        atualizarGraficoBomba();
+        qDebug() << "Histórico da bomba restaurado do SQLite:" << m_historicoBomba.size() << "eventos.";
+    }
+}
+
 void MainWindow::renderizarGraficoBomba()
 {
     if (!m_visualizadorGrafico || !m_graficoBomba || !m_texturaGraficoBomba) {
@@ -649,6 +673,17 @@ void MainWindow::atualizarDados(const QString &topico, const QString &mensagem)
             m_bombaLigada = novoEstado;
             m_estadoGraficoInicializado = true;
             m_historicoBomba.append(qMakePair(agora, m_bombaLigada ? 1 : 0));
+
+            if (m_plantaRepository) {
+                int cultivoId = 0;
+                Cultivo cultivoAtivo;
+                bool okCultivo = false;
+                if (m_plantaRepository->obterCultivoAtivo(cultivoAtivo, okCultivo) && okCultivo) {
+                    cultivoId = cultivoAtivo.id;
+                }
+                m_plantaRepository->registrarEventoBomba(cultivoId, agora, m_bombaLigada);
+            }
+
             atualizarGraficoBomba();
         }
 

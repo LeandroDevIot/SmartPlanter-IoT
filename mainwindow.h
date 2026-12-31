@@ -75,6 +75,7 @@ private:
         const QColor &corValor = Qt::white);
 
     void configurarGraficoBomba();
+    void carregarHistoricoBombaSalvo();
     void renderizarGraficoBomba();
     void atualizarGraficoBomba();
     void atualizarPainelPlantio();

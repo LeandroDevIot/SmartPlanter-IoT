@@ -4,6 +4,7 @@
 
 #include <QSqlDatabase>
 #include <QList>
+#include <QPair>
 #include <QString>
 
 struct Planta
@@ -79,6 +80,10 @@ public:
     bool obterParametrosFase(int faseId, ParametrosFase &parametros, bool &sucesso);
 
     bool iniciarCultivo(int plantaId, const QString &identificacaoVaso, const QString &dataInicio);
+
+    bool inicializarTabelaHistoricoBomba();
+    bool registrarEventoBomba(int cultivoId, qint64 timestampMs, bool ligada);
+    QList<QPair<qint64, int>> carregarHistoricoBomba(qint64 desdeTimestampMs, bool &sucesso);
 
 private:
     QSqlDatabase m_bancoDados;
